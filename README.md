@@ -224,11 +224,16 @@ The run was Fir job 7406422 on 2026-11-30, on 97 test queries (`results/eval.md`
 | with VLM verifier | 0.3 | 0.299 | 0.515 | 0.557 | 0.391 | 0.393 | 201.7 |
 | with VLM verifier | 0.5 | 0.278 | 0.443 | 0.464 | 0.326 | 0.348 | 201.7 |
 
-* **What the verifier does.** It gives 5 more of the 97 test queries a correct top-1 segment at
-  both tIoU thresholds (R@1 0.247 → 0.299 at 0.3). R@10 and SegHit@10 don't move: it reorders
-  the top segments and does not find new ones.
+* **What the verifier does.** It raises R@1 at 0.3 from 0.247 to 0.299, a net gain of 5 of the
+  97 test queries. Its top-1 changes are mixed: at tIoU 0.3 it fixes 10 queries and breaks 5 that
+  embedding search had right (9 and 4 at 0.5). R@10 and SegHit@10 don't move: it reorders the
+  top segments and does not find new ones.
 * **How sure that is.** On val its margin was small (objective 0.372 against 0.360 for
-  embedding only, over 69 queries), so read the gain as indicative.
+  embedding only, over 69 queries), so read the gain as indicative. Filtering by a p(yes)
+  threshold (0.1 to 0.7) scored below reranking and below embedding only on val.
+* **Grid edges.** The frozen retrieval setting sits on two edges of the val grid: `top_k` 100 is
+  the smallest value tried and the 3 s merge gap the largest. The top val settings are within
+  0.015 of each other on the objective. The grid was not widened after the test run.
 * **Latency.** The median query goes from 10.8 ms to 202 ms. Per query, the verifier's p50 is
   190 ms and its p95 254 ms. That is 21 ms per image with concurrent requests, over 868 images.
 * **Memory.** vLLM reserves the share of GPU memory it is given, so either model holds about
