@@ -136,9 +136,10 @@ Nothing below has run on a GPU yet. Verify these first, in order, and fix what b
 8. **NVML memory.** `GpuMemoryMonitor` uses per-process NVML accounting and falls back to
    device-wide usage, which is fine on an exclusive GPU but not on shared/MIG GPUs.
 
-After good runs: paste `results/benchmark.md`, `results/parity.md` and `results/eval.md` into
-the README placeholders, and tune `query.score_margin` / `merge_gap_s` with the eval script.
-Note the GPU, driver, container tag and versions next to the tables.
+Done on Fir (2026-11-07 and 2026-11-30): the README tables come from `results/benchmark.md`,
+`results/parity.md`, `results/eval.md` and `results/geo-*.md`, with versions under "Versions used
+for the reported results". After a rerun, update both; the eval's test split is scored once
+(`scripts/tune_retrieval.py test` refuses to overwrite `results/eval.md`).
 
 ## Geolocation (`vidquery locate`)
 
