@@ -1,0 +1,11 @@
+# Frozen geolocation aggregation, tuned on split=val (1200 clips)
+# preds=geoclip-top50.npz manifest_sha=cfc98b7fbe9f,8d938692d60d
+# tuned 2026-11-30 20:48 UTC; report the test split once with: scripts/geo_eval.py test
+geo:
+  top_k: 5
+  temperature: 1.0
+  frame_weighting: mass
+  cluster_km: 750.0
+  confidence_mass: 0.95
+  min_radius_km: 25.0
+  alternatives: 3

@@ -256,14 +256,24 @@ GeoCLIP is an optional extra: `pip install -e ".[geo]"` (the Fir venv installs i
 * **Metrics.** Errors are great-circle distances from the unrounded estimate. "in radius" is how
   often the truth falls inside the reported radius, which shows whether the radius is calibrated.
 
-*Placeholder: fill in from `results/geo-eval.md` after the Fir run.*
+Test split, scored once on 2026-11-30 (`results/geo-eval.md`). The settings frozen on val
+(`results/geo-params.yaml`) are `top_k` 5, temperature 1.0, frame weighting by mass,
+`cluster_km` 750, confidence mass 0.95 and a minimum radius of 25 km.
 
 | setting | n | <1 km % | <25 km % | <200 km % | <750 km % | <2500 km % | median km | in radius % |
 |---|---|---|---|---|---|---|---|---|
-| image: GeoCLIP top-1 (no aggregation) | – | – | – | – | – | – | – | – |
-| image: aggregation frozen on val | – | – | – | – | – | – | – | – |
-| sequence: GeoCLIP top-1 (no aggregation) | – | – | – | – | – | – | – | – |
-| sequence: aggregation frozen on val | – | – | – | – | – | – | – | – |
+| image: GeoCLIP top-1 (no aggregation) | 2000 | 0.0 | 3.1 | 21.0 | 52.2 | 77.4 | 683 | 3.1 |
+| image: aggregation frozen on val | 2000 | 0.0 | 1.9 | 20.9 | 54.7 | 78.2 | 620 | 60.1 |
+| sequence: GeoCLIP top-1 (no aggregation) | 200 | 0.0 | 1.5 | 12.5 | 55.0 | 81.5 | 605 | 70.5 |
+| sequence: aggregation frozen on val | 200 | 0.0 | 1.0 | 16.0 | 60.5 | 84.5 | 468 | 89.0 |
+
+* **Coarse estimates.** The estimate is a region, not a street: nothing lands within 1 km.
+* **Sequences.** Pooling several frames of one drive lowers the median error from 605 to
+  468 km.
+* **Calibration.** Aggregation makes the radius honest. The truth falls inside it for 60% of
+  single images and 89% of sequences, against 3% for raw top-1 with its 25 km minimum radius.
+* **Cost.** The circles are wide: a median radius of 798 km for images and 2,344 km for
+  sequences. Within-25 km accuracy also drops from 3.1% to 1.9%.
 
 OSV-5M is street-level imagery from Mapillary. GeoCLIP was trained on Flickr photos (MP-16), so
 this is an out-of-domain test. Im2GPS3k was not used because its Flickr images do not come with
@@ -281,10 +291,57 @@ where it was filmed:
   that note is recorded without coordinates.
 * **What that means for the results:** they are qualitative only, with no ground truth to score.
 
-*Placeholder: fill in from `results/geo-mot17.md` (GeoCLIP estimate, alternatives, VLM
-country/city per sequence) and add the map screenshot below.*
+| sequence | documented place | GeoCLIP estimate | share | alternatives | VLM (country / city) | frames used | error km |
+|---|---|---|---|---|---|---|---|
+| MOT17-01 | unknown | 45.4, 12.3 ± 30 km | 1.00 | – | Italy / Venice | 15/15 | – |
+| MOT17-02 | unknown | 45.0, 13.0 ± 520 km | 1.00 | – | Italy / Venice | 20/20 | – |
+| MOT17-03 | unknown | 36.0, 139.0 ± 430 km | 0.95 | 37.6, 127.0 ± 30 km | Japan / Tokyo | 50/50 | – |
+| MOT17-04 | unknown | 36.0, 139.0 ± 300 km | 1.00 | – | Japan / – | 35/35 | – |
+| MOT17-05 | unknown | 50.0, 10.0 ± 1600 km | 0.87 | 59.9, 10.7 ± 29 km; 40.4, -3.7 ± 28 km | France / Paris | 12/60 | – |
+| MOT17-06 | unknown | 48.0, 9.0 ± 540 km | 0.95 | 59.3, 15.2 ± 29 km | Germany / Berlin | 80/86 | – |
+| MOT17-07 | unknown | -40.0, 140.0 ± 3200 km | 0.64 | -29.0, 153.0 ± 620 km; -36.7, 174.5 ± 31 km; -43.5, 172.6 ± 30 km | Australia / Melbourne | 17/17 | – |
+| MOT17-08 | unknown | -40.0, 140.0 ± 3500 km | 0.86 | -43.5, 172.6 ± 30 km; -32.0, 115.9 ± 32 km; -36.6, 174.4 ± 30 km | United Kingdom / London | 20/21 | – |
+| MOT17-09 | unknown | -30.0, 150.0 ± 2700 km | 0.74 | -36.6, 174.4 ± 30 km; -36.0, 140.0 ± 530 km | Australia / – | 16/18 | – |
+| MOT17-10 | unknown | -30.0, 150.0 ± 8900 km | 0.38 | -34.9, 138.6 ± 31 km; -16.9, 145.8 ± 29 km; 40.0, 119.0 ± 330 km | South Korea / Seoul | 22/22 | – |
+| MOT17-11 | unknown | 30.0, 60.0 ± 13000 km | 0.70 | 41.0, 28.8 ± 29 km; 37.5, 126.5 ± 36 km; 20.0, -100.0 ± 400 km | India / – | 24/30 | – |
+| MOT17-12 | unknown | 30.0, 60.0 ± 5600 km | 0.86 | 13.8, 100.5 ± 38 km; 14.6, 121.0 ± 32 km; 28.6, 77.1 ± 30 km | United Arab Emirates / Dubai | 26/30 | – |
+| MOT17-13 | unknown | 53.5, -2.3 ± 29 km | 1.00 | – | United Kingdom / Manchester | 30/30 | – |
+| MOT17-14 | unknown | 53.4, -2.2 ± 53 km | 1.00 | – | United Kingdom / London | 30/30 | – |
 
-<!-- ![Map view](docs/geo-map.png) -->
+Recording places are not documented for these sequences (see `data/mot17_locations.json`), so this table is qualitative: there is no ground truth to score against. Estimates are coarse areas, not pins.
+
+The GeoCLIP estimate and the VLM second opinion are shown side by side and never combined.
+When GeoCLIP's radius is under 100 km (MOT17-01, -13 and -14), the VLM names the same country.
+MOT17-07 to MOT17-12 get radii of 2,700 to 13,000 km, meaning the model has no confident answer
+for those scenes. None of this can be scored without documented locations.
+
+### Demo videos with known locations
+
+Four short street-scene videos from Wikimedia Commons, each with coordinates on its file
+page, are listed with title, license, author and location in `data/geo_demo_videos.json`.
+`scripts/download_geo_demo.sh` fetches them into `$SCRATCH` (never into git), and
+`sbatch slurm/geo_demo.sbatch` runs `vidquery locate` with the val-frozen settings and the VLM
+second opinion (`results/geo-demo.md`).
+
+| video | filmed at | estimate | radius km | error km | in radius | VLM country / city |
+|---|---|---|---|---|---|---|
+| [Shibuya Crossing](https://commons.wikimedia.org/wiki/File:Shibuya_Crossing.ogv) (Emran Kassim, CC BY 2.0) | Tokyo, Japan | 35.7, 139.7 | 30 | 4 | yes | Japan / Tokyo |
+| [Scramble Crossing at Robinson Road](https://commons.wikimedia.org/wiki/File:Scramble_Crossing_at_Robinson_Road_in_Singapore_-_September_2022.webm) (Jun Jie Yam, CC BY 4.0) | Singapore | 1.0, 104.0 | 360 | 35 | yes | Singapore / Singapore |
+| [Soundscapes of Stockholm (4) - street](https://commons.wikimedia.org/wiki/File:Soundscapes_of_Stockholm_(4)_-_street.webm) (Erik Pålsson, CC BY 3.0) | Stockholm, Sweden | 57.0, 12.0 | 1200 | 440 | yes | Sweden / Stockholm |
+| [Praha, Fügnerovo náměstí, podchod pod Sokolskou](https://commons.wikimedia.org/wiki/File:Praha,_Fugnerovo_n%C3%A1m%C4%9Bst%C3%AD,_podchod_pod_Sokolskou.ogv) (Juan de Vojníkov, CC BY-SA 3.0) | Prague, Czech Republic | 46.0, 16.0 | 540 | 468 | yes | Croatia / Zagreb |
+
+The error is the great-circle distance from the estimate as returned (rounded to its radius) to
+the coordinates on the Commons page. Famous, well-photographed places (Shibuya) come out within
+a few km. A generic underpass (Prague) gets a wide circle that still contains the truth, while
+the VLM names the wrong country.
+
+| Shibuya Crossing: 4 km off, 30 km radius | Prague underpass: 468 km off, 540 km radius |
+|---|---|
+| ![vidquery locate map for the Shibuya Crossing video](docs/geo-map-tokyo.png) | ![vidquery locate map for the Prague underpass video](docs/geo-map-prague.png) |
+
+The screenshots (`slurm/geo_screenshots.sbatch`, headless Chromium from the Playwright
+container) show only the map page: OpenStreetMap tiles (© OpenStreetMap contributors, ODbL) and
+the estimate panel, no video frames.
 
 ### Licenses and data
 
@@ -295,6 +352,7 @@ country/city per sequence) and add the map screenshot below.*
 | OpenStreetView-5M test set | CC BY-SA 4.0 | read from the downloaded zips for metrics; no images in the repo |
 | Leaflet 1.9.4 | BSD-2-Clause | loaded from unpkg with SRI hashes |
 | OpenStreetMap tiles | ODbL data, © OpenStreetMap contributors (attribution shown on the map) | light use under the OSM tile policy; set `geo.map_tiles_url` for anything heavier |
+| Demo videos (Wikimedia Commons, see `data/geo_demo_videos.json`) | CC BY 2.0, CC BY 3.0, CC BY 4.0, CC BY-SA 3.0; authors credited above | downloaded to `$SCRATCH` for the demo table; not in the repo |
 
 No movie footage or frames are part of this repository. Test runs on copyrighted material stay in
 `$SCRATCH` and out of git.
