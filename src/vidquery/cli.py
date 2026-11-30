@@ -129,7 +129,15 @@ def cmd_locate(args: argparse.Namespace) -> int:
     settings = _settings(args)
     locator = GeoLocator(settings)
     vlm = True if args.vlm else (False if args.no_vlm else None)
-    result = locator.locate(args.video, sample_fps=args.fps, vlm=vlm, include_frames=args.frames)
+    params = None
+    if args.params:
+        from vidquery.geo.aggregate import AggregateParams
+        from vidquery.geo.evaluation import read_params
+
+        params = read_params(args.params, AggregateParams.from_config(settings.geo))
+    result = locator.locate(
+        args.video, sample_fps=args.fps, vlm=vlm, include_frames=args.frames, params=params
+    )
     locator.close()
     text = result.model_dump_json(indent=2, exclude_none=False)
     if args.out:
@@ -306,6 +314,7 @@ def build_parser() -> argparse.ArgumentParser:
     vlm.add_argument("--no-vlm", action="store_true", help="Never ask the VLM")
     p.add_argument("--frames", action="store_true", help="Include per-frame top-1 (rounded)")
     p.add_argument("--map", help="Also write an HTML map (Leaflet + OpenStreetMap)")
+    p.add_argument("--params", help="Aggregation settings frozen on val (results/geo-params.yaml)")
     p.add_argument("--out", help="Also write the JSON here")
     p.set_defaults(func=cmd_locate)
 
