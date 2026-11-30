@@ -66,6 +66,12 @@ mkdir -p "$VQ_DATA" "$VQ_RESULTS" "$VQ_LOGS" "$VQ_WEIGHTS" "$VQ_CONTAINERS" \
     "$VLLM_CACHE_ROOT" "$TRITON_CACHE_DIR" "$APPTAINER_CACHEDIR" "$APPTAINER_TMPDIR"
 
 if ! command -v apptainer >/dev/null 2>&1; then
+    # A node with a stale CVMFS mount ("Transport endpoint is not connected") has no modules;
+    # fail at once with the node name instead of "apptainer: command not found" later.
+    if ! ls /cvmfs/soft.computecanada.ca/custom >/dev/null 2>&1; then
+        echo "CVMFS is not readable on $(hostname); resubmit with --exclude=$(hostname -s)" >&2
+        return 1 2>/dev/null || exit 1
+    fi
     module load apptainer 2>/dev/null || true
 fi
 
