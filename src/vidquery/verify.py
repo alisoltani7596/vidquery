@@ -132,49 +132,66 @@ class VLMVerifier:
         with ThreadPoolExecutor(max_workers=min(self.cfg.max_concurrency, len(images))) as pool:
             return list(pool.map(one, images))
 
-    def rerank(
+    def score_head(
         self, query: str, segments: Sequence[Segment], load_image: ImageLoader
-    ) -> list[Segment]:
-        """Verify the top ``top_n`` segments and return the re-ordered list."""
-        head = [s.model_copy(deep=True) for s in segments[: self.cfg.top_n]]
-        tail = [s.model_copy(deep=True) for s in segments[self.cfg.top_n :]]
-        if not head:
-            return []
+    ) -> list[float | None]:
+        """p(yes) for each of the first ``top_n`` segments: the max over its ``hits_per_segment``
+        best hits, or None when every request for it failed."""
+        head = segments[: self.cfg.top_n]
         jobs: list[tuple[int, Hit]] = []
         for i, seg in enumerate(head):
             best = sorted(seg.hits, key=lambda h: -h.score)[: self.cfg.hits_per_segment]
             jobs.extend((i, h) for h in best)
-        images: list[np.ndarray] = []
-        for _, hit in jobs:
-            images.append(load_image(hit))
-        scores = self.score_images(query, images)
-
+        scores = self.score_images(query, [load_image(hit) for _, hit in jobs])
         per_seg: dict[int, list[float]] = {}
         for (i, _), p in zip(jobs, scores, strict=True):
             if p is not None:
                 per_seg.setdefault(i, []).append(p)
-        if not per_seg:
-            log.warning("All verifier requests failed; keeping retrieval order")
-            return [*head, *tail]
+        return [max(per_seg[i]) if i in per_seg else None for i in range(len(head))]
 
-        r = np.array([s.retrieval_score for s in head])
-        r_norm = (r - r.min()) / (r.max() - r.min()) if r.max() > r.min() else np.ones_like(r)
-        for i, seg in enumerate(head):
-            p_yes = max(per_seg[i]) if i in per_seg else None
-            seg.verifier_score = p_yes
-            p = NEUTRAL if p_yes is None else p_yes
-            seg.score = float(self.cfg.alpha * p + (1 - self.cfg.alpha) * r_norm[i])
+    def rerank(
+        self, query: str, segments: Sequence[Segment], load_image: ImageLoader
+    ) -> list[Segment]:
+        """Verify the top ``top_n`` segments and return the re-ordered list."""
+        if not segments:
+            return []
+        return apply_verifier(
+            segments,
+            self.score_head(query, segments, load_image),
+            self.cfg.mode,
+            self.cfg.alpha,
+            self.cfg.threshold,
+        )
 
-        if self.cfg.mode == "filter":
-            kept = [
-                s
-                for s in head
-                if s.verifier_score is None or s.verifier_score >= self.cfg.threshold
-            ]
-            # Keep retrieval order among survivors, but put verified-yes first.
-            kept.sort(
-                key=lambda s: -(s.verifier_score if s.verifier_score is not None else NEUTRAL)
-            )
-            return [*kept, *tail]
-        head.sort(key=lambda s: -s.score)
+
+def apply_verifier(
+    segments: Sequence[Segment],
+    p_yes: Sequence[float | None],
+    mode: str = "rerank",
+    alpha: float = 0.7,
+    threshold: float = 0.5,
+) -> list[Segment]:
+    """Re-order (``rerank``) or filter (``filter``) the first ``len(p_yes)`` segments given their
+    verifier scores; the rest keep their order after them. Pure, so sweeps can reuse scores."""
+    n = len(p_yes)
+    head = [s.model_copy(deep=True) for s in segments[:n]]
+    tail = [s.model_copy(deep=True) for s in segments[n:]]
+    if not head:
+        return tail
+    if all(p is None for p in p_yes):
+        log.warning("All verifier requests failed; keeping retrieval order")
         return [*head, *tail]
+    r = np.array([s.retrieval_score for s in head])
+    r_norm = (r - r.min()) / (r.max() - r.min()) if r.max() > r.min() else np.ones_like(r)
+    for i, seg in enumerate(head):
+        score = p_yes[i]
+        seg.verifier_score = score
+        p = NEUTRAL if score is None else score
+        seg.score = float(alpha * p + (1 - alpha) * r_norm[i])
+    if mode == "filter":
+        kept = [s for s in head if s.verifier_score is None or s.verifier_score >= threshold]
+        # Keep retrieval order among survivors, but put verified-yes first.
+        kept.sort(key=lambda s: -(s.verifier_score if s.verifier_score is not None else NEUTRAL))
+        return [*kept, *tail]
+    head.sort(key=lambda s: -s.score)
+    return [*head, *tail]
