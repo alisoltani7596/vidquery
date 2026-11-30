@@ -128,9 +128,9 @@ def make_subset(
                 members = [members[i] for i in sorted(idx)]
             lat, lon = spherical_mean([m["lat"] for m in members], [m["lon"] for m in members])
             spread = float(
-                haversine_km(
-                    lat, lon, [m["lat"] for m in members], [m["lon"] for m in members]
-                ).max()
+                np.max(
+                    haversine_km(lat, lon, [m["lat"] for m in members], [m["lon"] for m in members])
+                )
             )
             if spread <= seq_max_spread_km:
                 clips.append((s, members))

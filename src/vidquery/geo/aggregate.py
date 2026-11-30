@@ -81,7 +81,7 @@ class PooledPoints:
 
 def softmax(logits: np.ndarray, temperature: float) -> np.ndarray:
     z = np.asarray(logits, np.float64) / temperature
-    z = np.exp(z - z.max())
+    z = np.exp(z - np.max(z))
     return np.asarray(z / z.sum())
 
 
@@ -166,7 +166,7 @@ def aggregate(preds: Sequence[FramePrediction], params: AggregateParams) -> Aggr
     for j in order[1:]:
         if len(alts) >= params.alternatives or mass[j] <= 0:
             break
-        if angular_km(centers[j : j + 1], np.asarray(chosen)).min() <= params.cluster_km:
+        if np.min(angular_km(centers[j : j + 1], np.asarray(chosen))) <= params.cluster_km:
             continue
         members = labels == j
         d = angular_km(pts.xyz[members], centers[j : j + 1])[:, 0]
