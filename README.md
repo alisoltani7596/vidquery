@@ -159,16 +159,47 @@ VLM verifier:
 * **SegHit@10**: fraction of all ground-truth ranges covered by a top-10 segment
 * **P@10**, **MRR**, and query latency
 
-MOT17 has no text annotations, so the queries have to be written by hand (see
-`data/queries.example.jsonl` for the format). When a description matches people in more than
-one video, give `gt` as `{"MOT17-02": [[3.0, 8.5]], "MOT17-09": [[0.0, 4.0]]}` instead of
-`video_id` + list. `"split": "val"` or `"test"` marks which queries may be used for tuning;
-`--split test` evaluates only the held-out ones.
+### Queries: GroOT captions on MOT17
 
-`vidquery browse "query" ... --timeline all` (or `slurm/browse.sbatch`) helps write them: it prints
-the top segments per query, saves one contact sheet per query (best frame of each segment, boxes
-drawn) and one sheet per video with a frame every second, captioned with timestamps. Take the
-ground truth from the videos, not from the retrieved segments.
+The queries are not hand-written. They come from **GroOT**, the caption set of
+[Type-to-Track](https://uark-cviu.github.io/projects/Type-to-Track/), which gives every
+ground-truth track of the 7 MOT17 train sequences an appearance caption and an action caption:
+
+> Pha Nguyen, Kha Gia Quach, Kris Kitani, Khoa Luu. *Type-to-Track: Retrieve Any Object via
+> Prompt-based Tracking.* NeurIPS 2023.
+
+GroOT is released under **CC BY-NC-SA 3.0**, like MOT17. Its raw files are not in this repo
+(`scripts/download_groot.sh` fetches them into `$SCRATCH`). `data/mot17_groot_queries.jsonl` is
+derived from them, so **that file is CC BY-NC-SA 3.0 (non-commercial, share-alike)**, unlike the
+MIT-licensed code. `scripts/groot_queries.py` builds it (rules in `src/vidquery/groot.py`, counts
+in `results/groot-queries.md`):
+
+* **Track ids.** All 546 GroOT tracks are MOT17 `gt.txt` ids. Box IoU is 1.000 on every shared
+  frame.
+* **Captions.** It takes appearance captions, plus action captions that say more than "walking
+  on the street". Tracks of one video with the same caption are grouped. A caption is kept only
+  if it picks out at most 3 tracks in every video it appears in.
+* **Short captions.** Captions of 4 words or fewer are dropped (see Limitations).
+* **Ground truth.** The time ranges are the frames with consider flag 1 and visibility above 0.25,
+  converted to seconds at the `seqinfo.ini` frame rate. Gaps under 1 s are merged, and queries
+  with under 1 s of ground truth are dropped.
+* **Cap.** Each video is capped at 25 queries, sampled with seed 0.
+* **Split.** Val and test never share a video.
+  * **Rule:** of the 35 ways to pick 3 val videos, the one minimizing |action share(val) −
+    action share(test)| + |moving-camera share(val) − moving-camera share(test)| over the
+    queries. Ties go to the val size closest to 3/7, then the first combination. Camera motion
+    comes from the MOT16 paper's sequence table (`data/mot17_locations.json`).
+  * **When it was decided:** from the query records alone (each carries `kind` and `camera`),
+    before any eval run.
+  * **Result:** 166 queries. Val: MOT17-04, 05 and 10, 69 queries, 10% action, 64% moving
+    camera. Test: MOT17-02, 09, 11 and 13, 97 queries, 15% action, 52% moving camera.
+
+When a caption matches people in more than one video, `gt` is a dict, as in
+`{"MOT17-02": [[3.0, 8.5]], "MOT17-09": [[0.0, 4.0]]}`, instead of `video_id` + list.
+`"split": "val"` or `"test"` marks which queries may be used for tuning, and `--split test`
+evaluates only the held-out ones. `vidquery browse "query" ... --timeline all` (or
+`slurm/browse.sbatch`) prints the top segments per query and saves contact sheets, for
+inspecting what the model retrieves.
 
 *Placeholder: fill in from `results/eval.md`.*
 
@@ -444,7 +475,10 @@ runs lint, mypy, the tests and a CPU Docker build on every push.
 * **Sampling rate bounds recall.** At 2 fps, events shorter than ~0.5 s can be missed, and segment
   boundaries are only accurate to one sampling period.
 * **The verifier is slow and expensive.** One VLM call per verified segment; its benefit has to be
-  shown by the eval, which needs hand-written queries for MOT17.
+  shown by the eval (see Retrieval evaluation).
+* **Short, generic queries are excluded from the eval.** GroOT captions don't mark every matching
+  person: "man in black" is attached to some tracks and not to others that fit it. So captions of
+  4 words or fewer are dropped, and the reported recall says nothing about such queries.
 * **TensorRT engines are not portable.** They are tied to the GPU model and TensorRT version that
   built them, so rebuild per cluster/container.
 * **TensorRT 11 is not supported.** TensorRT 11 drops the weakly typed precision flags. The

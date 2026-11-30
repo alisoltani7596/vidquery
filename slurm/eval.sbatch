@@ -16,11 +16,11 @@ set -euo pipefail
 source "${VQ_REPO:-$SLURM_SUBMIT_DIR}/slurm/env.sh"
 vq_banner
 
-QUERIES="${QUERIES:-$VQ_DATA/queries.jsonl}"
+QUERIES="${QUERIES:-$VQ_REPO/data/mot17_groot_queries.jsonl}"
 VERIFIER="${VERIFIER:-both}"
 STAMP="$(date +%Y%m%d-%H%M)"
 TAG="${SPLIT:+$SPLIT-}$STAMP"
-[[ -f "$QUERIES" ]] || { echo "No queries file at $QUERIES (see data/queries.example.jsonl)" >&2; exit 1; }
+[[ -f "$QUERIES" ]] || { echo "No queries file at $QUERIES (format: README, Retrieval evaluation)" >&2; exit 1; }
 
 URL="${VLM_URL:-}"
 if [[ "$VERIFIER" != "off" && -z "$URL" ]]; then

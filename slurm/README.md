@@ -14,7 +14,7 @@ it).
 | `cache/` | Hugging Face, torch, pip, Apptainer, vLLM and Triton caches |
 | `weights/` | `yolo26s.pt` |
 | `data/MOT17/` | `MOT17.zip`, `videos/*.mp4` and per-sequence `seqinfo.ini` / `gt/gt.txt` (no frames) |
-| `data/queries.jsonl` | hand-written eval queries (you create this) |
+| `data/mot17_groot_queries.jsonl` (repo) | eval queries built from GroOT captions by `scripts/groot_queries.py` (CC BY-NC-SA 3.0) |
 | `data/osv5m/` | OSV-5M `test.csv`, test image zips (never extracted), val/test manifests, cached GeoCLIP predictions |
 | `artifacts/onnx`, `artifacts/trt` | exported ONNX models and TensorRT engines |
 | `index/mot17/` | FAISS index + metadata |

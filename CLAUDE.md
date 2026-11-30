@@ -99,8 +99,8 @@ sbatch slurm/setup.sbatch                     # containers, venv, weights, MOT17
 sbatch slurm/export.sbatch                    # check results/parity.md + gpu-tests.txt
 sbatch slurm/benchmark.sbatch
 sbatch slurm/ingest.sbatch
-# write $SCRATCH/vidquery/data/queries.jsonl (hand-annotated; see data/queries.example.jsonl)
-sbatch slurm/eval.sbatch
+scripts/download_groot.sh                     # GroOT captions (login node); queries: data/mot17_groot_queries.jsonl
+sbatch slurm/retrieval_eval.sbatch            # Step 4: tune on val, test once
 ```
 
 Nothing below has run on a GPU yet. Verify these first, in order, and fix what breaks:
