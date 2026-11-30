@@ -56,7 +56,10 @@ class OnnxRuntimeBackend(InferenceBackend):
         if device.startswith("cuda"):
             dev_id = device.split(":", 1)[1] if ":" in device else "0"
             if "CUDAExecutionProvider" in ort.get_available_providers():
-                providers.insert(0, ("CUDAExecutionProvider", {"device_id": dev_id}))
+                # The CUDA EP runs FP32 MatMul/Conv in TF32 by default; turn that off so the
+                # "fp32" backend is strict FP32 like the PyTorch and TensorRT baselines.
+                cuda_opts = {"device_id": dev_id, "use_tf32": "0"}
+                providers.insert(0, ("CUDAExecutionProvider", cuda_opts))
             else:
                 log.warning("CUDAExecutionProvider unavailable; onnxruntime will run on CPU")
         self.session = ort.InferenceSession(str(path), sess_options=opts, providers=providers)
