@@ -69,6 +69,12 @@ def test_cli_ingest_query_videos_demo(
     mp4 = tmp_path / "demo.mp4"
     assert cli_main(["demo", "blue", "-c", str(cfg), "--out", str(mp4), "--segments", "2"]) == 0
     assert mp4.stat().st_size > 1000
+    gif2 = tmp_path / "demo-video.gif"
+    assert (
+        cli_main(["demo", "red", "-c", str(cfg), "--out", str(gif2), "--video", "synthetic"]) == 0
+    )
+    with pytest.raises(ValueError, match="No results"):
+        cli_main(["demo", "red", "-c", str(cfg), "--out", str(gif2), "--video", "missing"])
 
     sheets = tmp_path / "browse"
     args = ["browse", "red", "person in blue", "-c", str(cfg), "--out", str(sheets), "-k", "3"]

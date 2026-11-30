@@ -28,5 +28,6 @@ results/*.json
 *.pt
 *.mp4
 *.gif
+!docs/*.gif
 logs/
 slurm-*.out

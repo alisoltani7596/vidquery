@@ -102,6 +102,7 @@ def cmd_demo(args: argparse.Namespace) -> int:
         num_segments=args.segments,
         context_s=args.context,
         verify=args.verify,
+        video_ids=args.videos,
     )
     print(f"Wrote {out} ({len(result.segments)} segment(s))")
     engine.close()
@@ -286,6 +287,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--segments", type=int, default=1)
     p.add_argument("--context", type=float, default=0.5, help="Seconds around each segment")
     p.add_argument("--verify", action=argparse.BooleanOptionalAction, default=None)
+    p.add_argument(
+        "--video", action="append", dest="videos", help="Search only this video (repeatable)"
+    )
     p.set_defaults(func=cmd_demo)
 
     p = sub.add_parser("browse", help="Print top segments and save contact sheets")

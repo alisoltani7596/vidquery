@@ -98,10 +98,14 @@ def render_demo(
     max_width: int | None = None,
     gif_fps: float = 8.0,
     verify: bool | None = None,
+    video_ids: list[str] | None = None,
 ) -> tuple[Path, QueryResult]:
-    """Run ``query`` and write the top segments with boxes to ``out_path`` (.mp4/.avi/.gif)."""
+    """Run ``query`` (optionally only over ``video_ids``) and write the top segments with boxes
+    to ``out_path`` (.mp4/.avi/.gif)."""
     out = Path(out_path)
-    result = engine.query(query, max_segments=max(num_segments, 1), verify=verify)
+    result = engine.query(
+        query, max_segments=max(num_segments, 1), verify=verify, video_ids=video_ids
+    )
     if not result.segments:
         raise ValueError(f"No results for {query!r}")
     is_gif = out.suffix.lower() == ".gif"

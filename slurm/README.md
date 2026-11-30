@@ -72,6 +72,7 @@ gets killed, resubmit: pulls resume from the layer cache.
 | `geo_demo.sbatch` | `vidquery locate` on the Commons demo videos (`scripts/download_geo_demo.sh` first, on a login node), distance errors -> `geo-demo.md` | `VLM=0`, `DEMO=<dir>` |
 | `geo_screenshots.sbatch` | PNG screenshots of the demo map pages with headless Chromium (Playwright container, one SIF; playwright wheel installed per job into `$SLURM_TMPDIR`) | `PW_TAG=v1.49.1-noble`, `PAGES_DIR=`, `OUT=` |
 | `retrieval_eval.sbatch` | Step 4: vLLM checks + measured memory (2B fallback, 4B), tune on val, test once | `STEPS="check tune test"`, `VERIFIER=off`, `QUERIES=`, `FALLBACK=` |
+| `demo.sbatch` | README demo GIFs: `vidquery demo` with the val-frozen retrieval + verifier settings over the 7 labelled MOT17 videos (starts vLLM in-job) | `DEMOS=$'name|query\n...'`, `OUT=` |
 
 Every job sources `slurm/env.sh`, which defines `vq_exec` (run in the TensorRT container with
 the venv) and `vq_vllm_exec`. For interactive work:
