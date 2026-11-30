@@ -125,7 +125,12 @@ vq_vllm_exec() {
 vq_start_vllm() {
     local mem_frac="${1:-0.85}"
     local log="$VQ_LOGS/vllm-${SLURM_JOB_ID:-local}.log"
+    if curl -sf "http://127.0.0.1:$VQ_VLLM_PORT/health" >/dev/null 2>&1; then
+        echo "Port $VQ_VLLM_PORT already serves a model; stop it first (vq_stop_vllm)" >&2
+        return 1
+    fi
     echo "Starting vLLM ($VQ_VLM_MODEL) on port $VQ_VLLM_PORT, log: $log"
+    echo "==== $(date -Is) vllm serve $VQ_VLM_MODEL" >>"$log"
     vq_vllm_exec vllm serve "$VQ_VLM_MODEL" \
         --host 0.0.0.0 --port "$VQ_VLLM_PORT" \
         --served-model-name "$VQ_VLM_MODEL" \
@@ -133,12 +138,14 @@ vq_start_vllm() {
         --max-num-seqs 64 \
         --gpu-memory-utilization "$mem_frac" \
         --limit-mm-per-prompt '{"image": 1}' \
-        >"$log" 2>&1 &
+        >>"$log" 2>&1 &
     VQ_VLLM_PID=$!
     export VQ_VLLM_PID
     export VQ_VLLM_URL="http://$(hostname):$VQ_VLLM_PORT/v1"
     local waited=0
-    until curl -sf "http://127.0.0.1:$VQ_VLLM_PORT/health" >/dev/null 2>&1; do
+    # Ready = this model is listed, not just "something answers /health".
+    until curl -sf "http://127.0.0.1:$VQ_VLLM_PORT/v1/models" 2>/dev/null |
+        grep -qF "\"$VQ_VLM_MODEL\""; do
         if ! kill -0 "$VQ_VLLM_PID" 2>/dev/null; then
             echo "vLLM exited during startup; tail of $log:" >&2
             tail -n 50 "$log" >&2
@@ -153,11 +160,38 @@ vq_start_vllm() {
     done
     echo "vLLM ready at $VQ_VLLM_URL after ${waited}s"
 }
-
+_vq_descendants() {
+    local child
+    for child in $(pgrep -P "$1" 2>/dev/null); do
+        echo "$child"
+        _vq_descendants "$child"
+    done
+}
+_vq_any_alive() {
+    local pid
+    for pid in "$@"; do kill -0 "$pid" 2>/dev/null && return 0; done
+    return 1
+}
+# Stop the server started by vq_start_vllm: the whole process tree (the API server can outlive
+# the apptainer wrapper), then wait until the port is closed; SIGKILL after 120 s.
 vq_stop_vllm() {
-    if [[ -n "${VQ_VLLM_PID:-}" ]] && kill -0 "$VQ_VLLM_PID" 2>/dev/null; then
-        kill "$VQ_VLLM_PID" && wait "$VQ_VLLM_PID" 2>/dev/null || true
-    fi
+    [[ -n "${VQ_VLLM_PID:-}" ]] || return 0
+    local pids waited=0
+    pids=("$VQ_VLLM_PID" $(_vq_descendants "$VQ_VLLM_PID"))
+    kill -TERM "${pids[@]}" 2>/dev/null || true
+    while _vq_any_alive "${pids[@]}" ||
+        curl -sf "http://127.0.0.1:$VQ_VLLM_PORT/health" >/dev/null 2>&1; do
+        if ((waited >= 120)); then
+            echo "vLLM still up after ${waited}s; sending SIGKILL" >&2
+            kill -KILL "${pids[@]}" 2>/dev/null || true
+            sleep 5
+            break
+        fi
+        sleep 2
+        waited=$((waited + 2))
+    done
+    wait "$VQ_VLLM_PID" 2>/dev/null || true
+    unset VQ_VLLM_PID
 }
 
 vq_banner() {
