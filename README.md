@@ -130,24 +130,47 @@ models; `INT8=1 sbatch slurm/export.sbatch` still builds and reports INT8 for co
 batch size (1, 4, 8, 16), plus end-to-end ingest FPS on a MOT17 sequence. Each backend runs in its
 own process. Results go to `results/benchmark.json` and `results/benchmark.md`.
 
-*Placeholder: fill in from `results/benchmark.md` after `sbatch slurm/benchmark.sbatch` on an H100.*
+Measured on one H100 80GB on Fir (`results/benchmark.md`, all batch sizes). The main run was on
+2026-11-07 (job 2909089, driver 580.178.04). The onnxruntime rows were re-run on 2026-11-30 with
+TF32 off (job 7393505, driver 620.70.06): the first run had left TF32 on in the CUDA execution
+provider, so it was not a strict FP32 comparison. Selected rows:
 
 | component | backend | batch | p50 ms | p95 ms | items/s | peak GPU MB |
 |---|---|---|---|---|---|---|
-| detector (YOLO26-S, 640) | pytorch:fp32 | 8 | – | – | – | – |
-| detector | pytorch:fp16 | 8 | – | – | – | – |
-| detector | onnxruntime:fp32 | 8 | – | – | – | – |
-| detector | tensorrt:fp32 | 8 | – | – | – | – |
-| detector | tensorrt:fp16 | 8 | – | – | – | – |
-| detector | tensorrt:int8 | 8 | – | – | – | – |
-| image encoder (SigLIP 2 So400m/16, 384) | pytorch:fp32 | 16 | – | – | – | – |
-| image encoder | tensorrt:fp16 | 16 | – | – | – | – |
-| image encoder | tensorrt:int8 | 16 | – | – | – | – |
+| detector (YOLO26-S, 640) | pytorch:fp32 | 8 | 7.73 | 7.75 | 1035 | 1370 |
+| detector | pytorch:fp16 | 8 | 7.08 | 7.13 | 1130 | 998 |
+| detector | onnxruntime:fp32 (CUDA) | 8 | 12.33 | 12.36 | 649 | 1828 |
+| detector | tensorrt:fp32 | 8 | 8.92 | 8.94 | 897 | 1910 |
+| detector | **tensorrt:fp16** | 8 | **3.98** | 4.00 | **2010** | 1238 |
+| image encoder (SigLIP 2 So400m/16, 384) | pytorch:fp32 | 16 | 210.05 | 210.09 | 76 | 3504 |
+| image encoder | pytorch:fp16 | 16 | 29.66 | 29.95 | 539 | 1988 |
+| image encoder | onnxruntime:fp32 (CUDA) | 16 | 236.18 | 236.24 | 68 | 6824 |
+| image encoder | tensorrt:fp32 | 16 | 196.19 | 198.17 | 82 | 4254 |
+| image encoder | **tensorrt:fp16** | 16 | **18.96** | 19.99 | **838** | 1832 |
+| text encoder (one query) | pytorch:fp32 | 1 | 8.22 | 8.24 | 122 | 5496 |
+| text encoder | **tensorrt:fp16** | 1 | **1.55** | 1.57 | 645 | 1994 |
 
-| backend | ingest FPS (sampled frames/s) | × realtime | detect s | embed s |
-|---|---|---|---|---|
-| pytorch:fp32 | – | – | – | – |
-| tensorrt:fp16 | – | – | – | – |
+End-to-end ingest of MOT17-04 (35 s of video sampled at 2 fps: 70 frames, about 880 person
+crops). "× realtime" means seconds of video ingested per second.
+
+| backend | ingest FPS (sampled frames/s) | × realtime | detect s | embed s | peak GPU MB |
+|---|---|---|---|---|---|
+| pytorch:fp32 | 4.7 | 2.4 | 0.46 | 14.21 | 7052 |
+| pytorch:fp16 | 12.9 | 6.4 | 0.49 | 4.79 | 3746 |
+| onnxruntime:fp32 | 3.8 | 1.9 | 1.75 | 16.52 | 12216 |
+| tensorrt:fp32 | 4.8 | 2.4 | 0.38 | 13.99 | 5602 |
+| **tensorrt:fp16** (deployed) | **17.0** | **8.5** | 0.32 | 3.65 | 2542 |
+
+* **Where TensorRT's speed comes from.** At FP32, TensorRT and PyTorch are close: 8.9 vs 7.7 ms
+  for the detector at batch 8, and 196 vs 210 ms for the image encoder at batch 16. onnxruntime is
+  the slowest (12.3 and 236 ms). Almost all of TensorRT's gain comes from FP16: the
+  SigLIP 2 image encoder runs 11× faster than PyTorch FP32 at batch 16, and ingest runs 3.6×
+  faster on 36% of the memory. PyTorch FP16 gets much of the encoder gain, but TensorRT FP16 is
+  still 1.6× faster there.
+* **Accuracy.** FP16 stays within the parity tolerances (`results/parity.md`). Against PyTorch
+  FP32, the detector's F1 is 0.997 and the image embeddings' minimum cosine similarity is
+  0.99976.
+* **INT8.** Not benchmarked, because it is not deployed (see above).
 
 ## Retrieval evaluation
 
@@ -243,6 +266,25 @@ The run was Fir job 7406422 on 2026-11-30, on 97 test queries (`results/eval.md`
 * **Server checks.** Both models passed the job's checks: logprobs, one-token yes/no answers
   without thinking, and p(yes) 0.993 for the 4B (0.999 for the 2B) on a red circle against
   0.000 (0.002) on a blue square. The median single request took 28.6 ms (27.1 ms for the 2B).
+
+### Examples from the test split
+
+The three GIFs were picked by a rule, not by eye. Each is the first test query (by id) whose
+verified top-1 segment is 3 to 8 s long and that is:
+1. correct at tIoU 0.5 on a static camera;
+2. correct at tIoU 0.5 for an action caption on a moving camera;
+3. wrong, with no overlap with any of its ground truth.
+
+`slurm/demo.sbatch` renders them with the frozen settings over the 7 labelled videos. The caption
+shows the query, segment and `vlm=` (the verifier's p(yes)), and boxes mark the retrieved person.
+
+| correct, static camera | correct, action caption, moving camera | wrong |
+|---|---|---|
+| ![Top segment for "woman wearing a black skirt with white tank top and blue backpack"](docs/demo-hit-static.gif) | ![Top segment for "man listening to music while walking"](docs/demo-hit-action.gif) | ![Top segment for "man wearing blue shirt with a backpack"](docs/demo-miss.gif) |
+| "woman wearing a black skirt with white tank top and blue backpack": MOT17-02, 15.2–19.8 s, tIoU 0.54 | "man listening to music while walking": MOT17-11, 7.8–11.2 s, tIoU 0.77 | "man wearing blue shirt with a backpack": the ground truth is in MOT17-02, but the top segment is MOT17-13, 20.8–23.2 s, with p(yes) 0.97. The eval can't tell whether that person also fits the words, because GroOT gives ground truth only for the tracks it captioned this way. |
+
+The frames come from MOT17 (MOTChallenge, CC BY-NC-SA 3.0), so these GIFs are CC BY-NC-SA 3.0
+too.
 
 ## Where was this filmed?
 
@@ -455,9 +497,12 @@ sbatch slurm/setup.sbatch
 sbatch slurm/export.sbatch              # ONNX + TensorRT FP32/FP16 (+ INT8=1), parity, GPU tests
 sbatch slurm/benchmark.sbatch           # latency/throughput/memory + ingest FPS
 sbatch slurm/ingest.sbatch              # index all MOT17 sequences
-sbatch slurm/eval.sbatch                # eval with/without verifier (starts vLLM in-job)
+sbatch slurm/retrieval_eval.sbatch      # GroOT queries: vLLM checks, tune on val, test once
+sbatch slurm/demo.sbatch                # README GIFs with the frozen settings (DEMOS=...)
+sbatch slurm/eval.sbatch                # ad-hoc eval with/without verifier (starts vLLM in-job)
 sbatch slurm/vllm.sbatch                # or: standalone vLLM server for other jobs
 sbatch slurm/geo_eval.sbatch            # geolocation: OSV-5M val/test + MOT17 maps
+sbatch slurm/geo_demo.sbatch            # geolocation on the Commons demo videos
 ```
 
 The TensorRT container is pinned to `nvcr.io/nvidia/tensorrt:26.03-py3` (TensorRT 10.16, CUDA
@@ -471,6 +516,17 @@ apptainer exec --nv --bind $SCRATCH $SCRATCH/vidquery/containers/tensorrt_26.03-
 ```
 
 See [`slurm/README.md`](slurm/README.md) for the knobs (`VQ_*` variables, INT8, using a running vLLM).
+
+### Versions used for the reported results
+
+| | version |
+|---|---|
+| GPU | NVIDIA H100 80GB HBM3 (Fir) |
+| NVIDIA driver | 580.178.04 for the 2026-11-07 runs (parity, benchmark, ingest); 620.70.06 for the 2026-11-30 runs (onnxruntime re-run, GroOT eval, geolocation, demos). Fir updated the driver in between. |
+| TensorRT container | `nvcr.io/nvidia/tensorrt:26.03-py3`: CUDA 13.2.0.046, TensorRT 10.16.0.72 |
+| Python packages (venv in that container) | torch 2.14.1+cu130 (CUDA 13.0, cuDNN 9.24), onnxruntime-gpu 1.31.1; full pins in `slurm/venv-lock-26.03-py3.txt` |
+| vLLM container | `vllm/vllm-openai:v0.17.1` serving Qwen/Qwen3.5-4B (fallback Qwen/Qwen3.5-2B) |
+| Apptainer | 1.3.5 (Fir module) |
 
 ## Configuration
 
