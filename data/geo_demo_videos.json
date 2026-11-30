@@ -1,0 +1,65 @@
+{
+  "description": "Street-scene videos from Wikimedia Commons with a documented filming location (coordinates from the file page's Location template). Downloaded into $SCRATCH by scripts/download_geo_demo.sh; never committed.",
+  "videos": [
+    {
+      "id": "tokyo-shibuya",
+      "title": "File:Shibuya Crossing.ogv",
+      "page": "https://commons.wikimedia.org/wiki/File:Shibuya_Crossing.ogv",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/f/f5/Shibuya_Crossing.ogv",
+      "license": "CC BY 2.0",
+      "license_url": "https://creativecommons.org/licenses/by/2.0",
+      "author": "Emran Kassim",
+      "date": "2008-10-08",
+      "location": "Shibuya Crossing, Tokyo, Japan",
+      "lat": 35.659539,
+      "lon": 139.700514,
+      "duration_s": 90,
+      "resolution": "640x480"
+    },
+    {
+      "id": "singapore-robinson-road",
+      "title": "File:Scramble Crossing at Robinson Road in Singapore - September 2022.webm",
+      "page": "https://commons.wikimedia.org/wiki/File:Scramble_Crossing_at_Robinson_Road_in_Singapore_-_September_2022.webm",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/f/f2/Scramble_Crossing_at_Robinson_Road_in_Singapore_-_September_2022.webm",
+      "license": "CC BY 4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0",
+      "author": "Jun Jie Yam",
+      "date": "2022-09-22",
+      "location": "Robinson Road at Boon Tat Street, Central Business District, Singapore",
+      "lat": 1.280415,
+      "lon": 103.849792,
+      "duration_s": 24,
+      "resolution": "1920x1080"
+    },
+    {
+      "id": "stockholm-katarinavagen",
+      "title": "File:Soundscapes of Stockholm (4) - street.webm",
+      "page": "https://commons.wikimedia.org/wiki/File:Soundscapes_of_Stockholm_(4)_-_street.webm",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/8/83/Soundscapes_of_Stockholm_%284%29_-_street.webm",
+      "license": "CC BY 3.0",
+      "license_url": "https://creativecommons.org/licenses/by/3.0",
+      "author": "Erik Pålsson",
+      "date": "2010s",
+      "location": "Katarinavägen above Slussen, Stockholm, Sweden",
+      "lat": 59.318891,
+      "lon": 18.076124,
+      "duration_s": 29,
+      "resolution": "1920x1080"
+    },
+    {
+      "id": "prague-fugnerovo",
+      "title": "File:Praha, Fugnerovo náměstí, podchod pod Sokolskou.ogv",
+      "page": "https://commons.wikimedia.org/wiki/File:Praha,_Fugnerovo_n%C3%A1m%C4%9Bst%C3%AD,_podchod_pod_Sokolskou.ogv",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/d/d3/Praha%2C_Fugnerovo_n%C3%A1m%C4%9Bst%C3%AD%2C_podchod_pod_Sokolskou.ogv",
+      "license": "CC BY-SA 3.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/3.0",
+      "author": "Juan de Vojníkov",
+      "date": "2010-11-17",
+      "location": "Sokolská Street underpass at Fügnerovo náměstí, Prague-Nové Město, Czech Republic",
+      "lat": 50.07185,
+      "lon": 14.429955,
+      "duration_s": 35,
+      "resolution": "640x480"
+    }
+  ]
+}

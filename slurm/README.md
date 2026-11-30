@@ -69,6 +69,9 @@ gets killed, resubmit: pulls resume from the layer cache.
 | `eval.sbatch` | eval with/without verifier; starts vLLM in the same job by default | `QUERIES=`, `SPLIT=val/test`, `VERIFIER=off/on/both`, `VLM_URL=`, `VLLM_MEM=0.45` |
 | `vllm.sbatch` | standalone vLLM server; writes its URL to `$SCRATCH/vidquery/vllm_endpoint` | `VQ_VLM_MODEL=Qwen/Qwen3.5-2B`, `VLLM_MEM` |
 | `geo_eval.sbatch` | geolocation: OSV-5M subset download, GeoCLIP predictions, tune on val, test once, MOT17 table + HTML maps (VLM opinion in-job) | `STEPS="data predict tune test mot17"`, `OSV_SHARDS="00"`, `VLM=0`, `VLM_URL=` |
+| `geo_demo.sbatch` | `vidquery locate` on the Commons demo videos (`scripts/download_geo_demo.sh` first, on a login node), distance errors -> `geo-demo.md` | `VLM=0`, `DEMO=<dir>` |
+| `geo_screenshots.sbatch` | PNG screenshots of the demo map pages with headless Chromium (Playwright container, one SIF; playwright wheel installed per job into `$SLURM_TMPDIR`) | `PW_TAG=v1.49.1-noble`, `PAGES_DIR=`, `OUT=` |
+| `retrieval_eval.sbatch` | Step 4: vLLM checks + measured memory (2B fallback, 4B), tune on val, test once | `STEPS="check tune test"`, `VERIFIER=off`, `QUERIES=`, `FALLBACK=` |
 
 Every job sources `slurm/env.sh`, which defines `vq_exec` (run in the TensorRT container with
 the venv) and `vq_vllm_exec`. For interactive work:
