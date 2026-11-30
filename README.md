@@ -270,8 +270,10 @@ Test split, scored once on 2026-11-30 (`results/geo-eval.md`). The settings froz
 * **Coarse estimates.** The estimate is a region, not a street: nothing lands within 1 km.
 * **Sequences.** Pooling several frames of one drive lowers the median error from 605 to
   468 km.
-* **Calibration.** Aggregation makes the radius honest. The truth falls inside it for 60% of
-  single images and 89% of sequences, against 3% for raw top-1 with its 25 km minimum radius.
+* **Calibration.** Aggregation makes the radius much better calibrated than raw top-1: the truth
+  falls inside it for 60% of single images (3% for top-1 with its 25 km minimum radius) and 89%
+  of sequences (70.5% for top-1). That is still short of the nominal 95% for single images, so
+  treat their circles as optimistic.
 * **Cost.** The circles are wide: a median radius of 798 km for images and 2,344 km for
   sequences. Within-25 km accuracy also drops from 3.1% to 1.9%.
 

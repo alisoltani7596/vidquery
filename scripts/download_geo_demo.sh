@@ -5,7 +5,7 @@
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 DEST="${1:-${SCRATCH:?}/vidquery/data/geo_demo}"
-UA="vidquery-research/0.1 (geolocation demo; https://github.com/alisoltani7596/vidquery)"
+UA="${VQ_USER_AGENT:-geo-demo-downloader/0.1 (research script)}"
 mkdir -p "$DEST"
 jq -r '.videos[] | [.id, .url] | @tsv' "$REPO/data/geo_demo_videos.json" | while IFS=$'\t' read -r id url; do
     ext="${url##*.}"
