@@ -155,9 +155,17 @@ own process. Results go to `results/benchmark.json` and `results/benchmark.md`.
 `{"query": "...", "video_id": "MOT17-04", "gt": [[12.0, 18.5]]}` and reports, with and without the
 VLM verifier:
 
-* **R@k**: fraction of queries with a correct segment (same video, temporal overlap) in the top k
-* **SegHit@10**: fraction of all ground-truth ranges covered by a top-10 segment
-* **P@10**, **MRR**, and query latency
+* **R@k**: fraction of queries with a correct segment in the top k. Correct means the same video
+  and a temporal IoU of at least 0.3 or 0.5 with one of the query's ground-truth ranges.
+* **SegHit@10**: fraction of all ground-truth ranges covered by a top-10 segment at that tIoU
+* **MRR** and query latency (plus P@10 in `scripts/eval_retrieval.py`)
+
+The tuned protocol is `sbatch slurm/retrieval_eval.sbatch`. It runs in three stages:
+
+1. Checks that the vLLM server returns logprobs and one-token answers without thinking.
+2. Grid-searches `query.top_k`, `query.merge_gap_s`, `query.max_segment_s` and the verifier on
+   the val queries only, and freezes them in `results/eval-params.yaml`.
+3. Scores the test queries once: `scripts/tune_retrieval.py test` refuses to overwrite its report.
 
 ### Queries: GroOT captions on MOT17
 
@@ -201,12 +209,35 @@ evaluates only the held-out ones. `vidquery browse "query" ... --timeline all` (
 `slurm/browse.sbatch`) prints the top segments per query and saves contact sheets, for
 inspecting what the model retrieves.
 
-*Placeholder: fill in from `results/eval.md`.*
+### Results: test split, scored once
 
-| setting | R@1 | R@5 | R@10 | SegHit@10 | P@10 | MRR | p50 ms |
+The run was Fir job 7406422 on 2026-11-30, on 97 test queries (`results/eval.md`; val sweep in
+`results/eval-val.md`). The search covers all 7 labelled train videos. Settings frozen on the
+69 val queries:
+* `top_k` 100, merge gap 3 s, no maximum segment length;
+* verifier: Qwen3.5-4B p(yes) on the top segments, reranking with alpha 0.5.
+
+| setting | tIoU | R@1 | R@5 | R@10 | SegHit@10 | MRR | p50 ms |
 |---|---|---|---|---|---|---|---|
-| embedding only | – | – | – | – | – | – | – |
-| with VLM verifier | – | – | – | – | – | – | – |
+| embedding only | 0.3 | 0.247 | 0.505 | 0.557 | 0.391 | 0.348 | 10.8 |
+| embedding only | 0.5 | 0.227 | 0.433 | 0.464 | 0.326 | 0.306 | 10.8 |
+| with VLM verifier | 0.3 | 0.299 | 0.515 | 0.557 | 0.391 | 0.393 | 201.7 |
+| with VLM verifier | 0.5 | 0.278 | 0.443 | 0.464 | 0.326 | 0.348 | 201.7 |
+
+* **What the verifier does.** It gives 5 more of the 97 test queries a correct top-1 segment at
+  both tIoU thresholds (R@1 0.247 → 0.299 at 0.3). R@10 and SegHit@10 don't move: it reorders
+  the top segments and does not find new ones.
+* **How sure that is.** On val its margin was small (objective 0.372 against 0.360 for
+  embedding only, over 69 queries), so read the gain as indicative.
+* **Latency.** The median query goes from 10.8 ms to 202 ms. Per query, the verifier's p50 is
+  190 ms and its p95 254 ms. That is 21 ms per image with concurrent requests, over 868 images.
+* **Memory.** vLLM reserves the share of GPU memory it is given, so either model holds about
+  36 GB on an H100 at `--gpu-memory-utilization 0.45`. The weights take 8.61 GiB for Qwen3.5-4B
+  and 4.25 GiB for the Qwen3.5-2B fallback; the rest is KV cache (25.2 and 29.5 GiB). A smaller
+  utilization would leave a smaller KV cache.
+* **Server checks.** Both models passed the job's checks: logprobs, one-token yes/no answers
+  without thinking, and p(yes) 0.993 for the 4B (0.999 for the 2B) on a red circle against
+  0.000 (0.002) on a blue square. The median single request took 28.6 ms (27.1 ms for the 2B).
 
 ## Where was this filmed?
 

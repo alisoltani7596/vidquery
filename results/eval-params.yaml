@@ -1,0 +1,18 @@
+query:
+  top_k: 100
+  merge_gap_s: 3.0
+  max_segment_s: null
+search_videos:
+- MOT17-02
+- MOT17-04
+- MOT17-05
+- MOT17-09
+- MOT17-10
+- MOT17-11
+- MOT17-13
+objective: 'mean R@1/5/10 over tIoU 0.3 and 0.5 on val; ties: SegHit@10 at 0.3'
+verifier:
+  mode: rerank
+  alpha: 0.5
+  enabled: true
+  model: Qwen/Qwen3.5-4B
