@@ -58,3 +58,11 @@ def test_empty_and_temporal_metrics() -> None:
     assert temporal_iou((0, 2), (1, 3)) == pytest.approx(1 / 3)
     assert temporal_iou((0, 1), (2, 3)) == 0.0
     assert temporal_iou((0, 0), (0, 0)) == 0.0
+
+
+def test_merge_hits_max_len() -> None:
+    hits = [hit(t, 0.5 + t / 100, id_=i) for i, t in enumerate((0.0, 1.0, 2.0, 3.0, 4.0, 5.0))]
+    assert len(merge_hits(hits, gap_s=1.5)) == 1
+    segs = merge_hits(hits, gap_s=1.5, max_len_s=2.0)
+    spans = sorted((s.start, s.end) for s in segs)
+    assert spans == [(0.0, 2.0), (3.0, 5.0)]

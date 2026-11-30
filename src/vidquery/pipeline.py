@@ -316,7 +316,7 @@ class VidQuery:
 
         t0 = time.perf_counter()
         pad = {v: 0.5 / fps for v, fps in sample_fps.items()}
-        segments = merge_hits(hits, qcfg.merge_gap_s, pad, qcfg.min_hits)
+        segments = merge_hits(hits, qcfg.merge_gap_s, pad, qcfg.min_hits, qcfg.max_segment_s)
         timings["merge"] = (time.perf_counter() - t0) * 1000
 
         verified = False

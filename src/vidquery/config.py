@@ -69,6 +69,9 @@ class QueryConfig(_Base):
     top_k: int = Field(200, ge=1, description="Raw nearest neighbours fetched before merging.")
     max_segments: int = Field(10, ge=1)
     merge_gap_s: float = Field(1.5, ge=0.0)
+    max_segment_s: float | None = Field(
+        None, gt=0.0, description="Split merged segments longer than this (seconds). None: no cap."
+    )
     min_hits: int = Field(1, ge=1)
     kind: HitKind = "both"
     frame_score_weight: float = Field(1.0, ge=0.0)

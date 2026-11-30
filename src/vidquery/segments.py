@@ -13,10 +13,13 @@ def merge_hits(
     gap_s: float,
     pad_s: float | Mapping[str, float] = 0.0,
     min_hits: int = 1,
+    max_len_s: float | None = None,
 ) -> list[Segment]:
     """Group hits per video into segments, best segment first.
 
-    Hits closer than ``gap_s`` seconds (from the previous hit in time) join the same segment.
+    Hits closer than ``gap_s`` seconds (from the previous hit in time) join the same segment,
+    unless that would stretch it beyond ``max_len_s`` seconds (first to last hit); then a new
+    segment starts. Without the cap, crowded videos merge into one whole-video segment.
     Each segment is padded by ``pad_s`` on both sides (typically half the sampling period, so a
     single sampled frame covers the time it represents) and clipped at zero. ``pad_s`` may be a
     per-video mapping when videos were sampled at different rates.
@@ -31,7 +34,8 @@ def merge_hits(
         vhits.sort(key=lambda h: (h.timestamp, -h.score))
         group: list[Hit] = [vhits[0]]
         for hit in vhits[1:]:
-            if hit.timestamp - group[-1].timestamp <= gap_s:
+            too_long = max_len_s is not None and hit.timestamp - group[0].timestamp > max_len_s
+            if hit.timestamp - group[-1].timestamp <= gap_s and not too_long:
                 group.append(hit)
             else:
                 segments.append(_make_segment(video_id, group, pad))
