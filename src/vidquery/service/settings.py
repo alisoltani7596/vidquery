@@ -41,6 +41,12 @@ class ServiceSettings(BaseModel):
     agent_counter_uri: str | None = Field(
         None, description="gs://bucket/prefix for the durable daily agent-call counter."
     )
+    # llm cost guard (LlmBudget): estimated from call times, no billing-data lag
+    llm_budget_usd: float = Field(12.0, ge=0, description="Monthly cap on estimated llm cost.")
+    llm_cost_per_hour: float = Field(1.05, ge=0, description="Instance cost while billed.")
+    llm_idle_tail_s: float = Field(900.0, ge=0, description="Billed idle time after a request.")
+    llm_startup_s: float = Field(180.0, ge=0, description="Billed start-up time per cold start.")
+    llm_daily_wakes: int = Field(2, ge=0, description="Cold starts allowed per UTC day.")
 
     # guardrails
     rate_limit_search_per_min: int = 30

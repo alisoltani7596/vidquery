@@ -58,12 +58,24 @@ def human(n: float) -> str:
     return f"{n:.2f} TB"
 
 
+def too_big_for_protobuf(model: Any, limit: int = 2_000_000_000) -> bool:
+    """True when the model cannot be serialised as one protobuf. ``ByteSize()`` itself raises
+    for messages over 2 GB, so count the initializers' bytes first."""
+    raw = sum(len(t.raw_data) for t in model.graph.initializer)
+    if raw >= limit * 0.9:
+        return True
+    try:
+        return bool(model.ByteSize() >= limit)
+    except Exception:  # google.protobuf.message.EncodeError for > 2 GB messages
+        return True
+
+
 def save_model(model: Any, path: Path) -> None:
     """Save as one file when it fits in a protobuf (< 2 GB), else with one external data file."""
     import onnx
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    if model.ByteSize() < 2_000_000_000:
+    if not too_big_for_protobuf(model):
         onnx.save_model(model, str(path))
     else:
         onnx.save_model(

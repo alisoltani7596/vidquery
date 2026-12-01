@@ -51,10 +51,21 @@ jobs:
           gcloud storage cp --recursive "$root/text_encoder" "$W/library/"
           gcloud storage cp "$root/embeddings.parquet" "$W/library/"
           du -sh "$W/library"/*
-      - name: Build the variants
+      - name: Build the variants (one process each; a failed variant is reported, not fatal)
         run: |
-          python scripts/text_encoder_variants.py build \
-            --text-dir "$W/library/text_encoder" --out "$W/variants"
+          timecmd=(); [[ -x /usr/bin/time ]] && timecmd=(/usr/bin/time -v)
+          for v in fp32 int8 int8-matmul fp16; do
+            if ! "${timecmd[@]}" python scripts/text_encoder_variants.py build \
+                --text-dir "$W/library/text_encoder" --out "$W/variants" --variants "$v" \
+                2> "$W/build-$v.err"; then
+              echo "::warning::variant $v failed to build"
+              tail -25 "$W/build-$v.err"
+              rm -rf "$W/variants/$v"
+            fi
+            grep -E "Maximum resident|Elapsed" "$W/build-$v.err" || true
+          done
+          test -f "$W/variants/fp32/model.onnx"
+          du -sh "$W/variants"/*
       - name: Compare on the val queries
         run: |
           python scripts/text_encoder_variants.py compare --variants "$W/variants" \

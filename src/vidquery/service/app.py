@@ -28,7 +28,7 @@ from pydantic import BaseModel, Field
 from vidquery import __version__
 from vidquery.service import storage
 from vidquery.service.catalog import Catalog
-from vidquery.service.guard import DailyCap, RateLimiter, client_ip
+from vidquery.service.guard import DailyCap, JsonState, LlmBudget, RateLimiter, client_ip
 from vidquery.service.search import SearchEngine, SearchResult
 from vidquery.service.settings import ServiceSettings
 from vidquery.service.telemetry import PROCESS_START, Metrics, setup_logging, setup_tracing
@@ -116,7 +116,16 @@ def create_app(
             settings.rate_limit_agent_per_min, burst=settings.rate_limit_agent_burst
         ),
     }
-    daily_cap = DailyCap(settings.agent_daily_cap, settings.agent_counter_uri)
+    shared_state = JsonState(settings.agent_counter_uri)
+    daily_cap = DailyCap(settings.agent_daily_cap, state=shared_state)
+    llm_budget = LlmBudget(
+        monthly_usd=settings.llm_budget_usd,
+        cost_per_hour=settings.llm_cost_per_hour,
+        idle_tail_s=settings.llm_idle_tail_s,
+        startup_s=settings.llm_startup_s,
+        daily_wakes=settings.llm_daily_wakes,
+        state=shared_state,
+    )
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -127,6 +136,8 @@ def create_app(
             comp.startup["build_s"] = round(time.perf_counter() - t0, 2)
             state["components"] = comp
         comp.startup["ready_after_process_start_s"] = round(time.time() - PROCESS_START, 2)
+        if comp.llm is not None and hasattr(comp.llm, "on_call"):
+            comp.llm.on_call = llm_budget.record
         for phase, value in comp.startup.items():
             if isinstance(value, int | float):
                 metrics.startup.labels(phase).set(float(value))
@@ -139,6 +150,7 @@ def create_app(
     app.state.tracer = tracer
     app.state.limits = limits
     app.state.daily_cap = daily_cap
+    app.state.llm_budget = llm_budget
     app.state.service_state = state
 
     def comps() -> Components:
@@ -319,6 +331,9 @@ def create_app(
 
     def admit_agent(request: Request) -> None:
         limited("agent", request)
+        ok, why = llm_budget.admit()
+        if not ok:
+            raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, why)
         allowed, _ = daily_cap.take()
         if not allowed:
             raise HTTPException(
@@ -337,6 +352,7 @@ def create_app(
             "probably_cold": bool(llm.probably_cold()) if llm is not None else None,
             "daily_cap": settings.agent_daily_cap,
             "max_steps": settings.agent_max_steps,
+            "budget": llm_budget.status(),
         }
 
     @app.post("/agent")

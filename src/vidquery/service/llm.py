@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -54,6 +55,8 @@ class LLMClient:
         self._token: tuple[str, float] | None = None
         self._lock = threading.Lock()
         self.last_ok: float | None = None
+        # Called with (start, end) wall-clock times after every successful call (cost guard).
+        self.on_call: Callable[[float, float], None] | None = None
 
     # ------------------------------------------------------------------ auth
     def _audience(self) -> str:
@@ -103,6 +106,7 @@ class LLMClient:
         if extra:
             body.update(extra)
         expected_cold = self.probably_cold()
+        wall_start = time.time()
         t0 = time.perf_counter()
         deadline = t0 + self.timeout_s
         attempts = 0
@@ -135,6 +139,11 @@ class LLMClient:
                 raise LLMError(f"llm unreachable: {exc}") from exc
         latency = time.perf_counter() - t0
         self.last_ok = time.time()
+        if self.on_call is not None:
+            try:
+                self.on_call(wall_start, self.last_ok)
+            except Exception:  # the guard must never break a successful call
+                log.exception("recording llm usage failed")
         usage = data.get("usage") or {}
         meta = ChatMeta(
             latency_s=round(latency, 3),

@@ -264,3 +264,16 @@ def test_agent_endpoints(comps: Components, tmp_path: Path) -> None:
     comps.llm = None
     with TestClient(create_app(s, comps)) as c:
         assert c.post("/agent", json={"question": "x"}).status_code == 503
+
+
+def test_llm_budget_blocks_the_agent(comps: Components) -> None:
+    comps.llm = FakeLLM([answer("unused")])
+    s = ServiceSettings.model_validate(
+        {"library_uri": comps.catalog.library_uri, "log_json": False, "llm_budget_usd": 0.0}
+    )
+    with TestClient(create_app(s, comps)) as c:
+        r = c.post("/agent", json={"question": "anything"})
+        assert r.status_code == 429 and "budget for this month" in r.json()["detail"]
+        assert c.get("/agent/status").json()["budget"]["budget_usd"] == 0.0
+        assert c.get("/search", params={"q": "red jacket"}).status_code == 200  # search still works
+    comps.llm = None

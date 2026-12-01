@@ -7,9 +7,12 @@ import json
 import logging
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any, TypeVar
 
 log = logging.getLogger(__name__)
+T = TypeVar("T")
 
 
 @dataclass
@@ -55,18 +58,76 @@ def client_ip(forwarded_for: str | None, peer: str | None) -> str:
     return peer or "unknown"
 
 
-class DailyCap:
-    """At most ``cap`` agent calls per UTC day across instances and restarts.
+class JsonState:
+    """Small JSON documents updated atomically, shared across instances and restarts.
 
-    With ``uri`` (gs://bucket/prefix) the count lives in a small GCS object updated with
-    generation preconditions (compare-and-swap); without it the count is per process.
+    With ``uri`` (gs://bucket/prefix) each document is a GCS object updated with generation
+    preconditions (compare-and-swap); without it documents live in this process only.
     """
 
-    def __init__(self, cap: int, uri: str | None = None) -> None:
-        self.cap = cap
+    def __init__(self, uri: str | None = None, attempts: int = 8) -> None:
         self.uri = uri
-        self._local: dict[str, int] = {}
+        self.attempts = attempts
+        self._local: dict[str, dict[str, Any]] = {}
         self._lock = threading.Lock()
+
+    def _blob(self, name: str) -> Any:
+        from vidquery.service import storage
+
+        bucket_name, prefix = storage.split_gcs(self.uri or "")
+        return storage._client().bucket(bucket_name).blob(f"{prefix}/{name}")
+
+    def read(self, name: str) -> dict[str, Any]:
+        if not self.uri:
+            with self._lock:
+                return dict(self._local.get(name, {}))
+        from google.api_core import exceptions as gexc
+
+        try:
+            data: dict[str, Any] = json.loads(self._blob(name).download_as_bytes())
+            return data
+        except gexc.NotFound:
+            return {}
+
+    def update(
+        self, name: str, fn: Callable[[dict[str, Any]], tuple[dict[str, Any] | None, T]]
+    ) -> T:
+        """Apply ``fn(doc) -> (new_doc or None to skip the write, result)`` atomically."""
+        if not self.uri:
+            with self._lock:
+                new, result = fn(dict(self._local.get(name, {})))
+                if new is not None:
+                    self._local[name] = new
+                return result
+        from google.api_core import exceptions as gexc
+
+        blob = self._blob(name)
+        for _ in range(self.attempts):
+            try:
+                blob.reload()
+                gen = blob.generation
+                doc = json.loads(blob.download_as_bytes(if_generation_match=gen))
+            except gexc.NotFound:
+                gen, doc = 0, {}
+            new, result = fn(doc)
+            if new is None:
+                return result
+            try:
+                blob.upload_from_string(
+                    json.dumps(new), content_type="application/json", if_generation_match=gen
+                )
+                return result
+            except gexc.PreconditionFailed:
+                continue  # another instance wrote in between; retry on the new version
+        raise RuntimeError(f"state document {name} is contended")
+
+
+class DailyCap:
+    """At most ``cap`` agent calls per UTC day across instances and restarts."""
+
+    def __init__(self, cap: int, uri: str | None = None, state: JsonState | None = None) -> None:
+        self.cap = cap
+        self.state = state or JsonState(uri)
 
     @staticmethod
     def today() -> str:
@@ -75,39 +136,99 @@ class DailyCap:
     def take(self) -> tuple[bool, int]:
         """Try to use one call. Returns (allowed, calls used today including this one)."""
         day = self.today()
-        if not self.uri:
-            with self._lock:
-                used = self._local.get(day, 0)
-                if used >= self.cap:
-                    return False, used
-                self._local = {day: used + 1}
-                return True, used + 1
-        return self._take_gcs(day)
 
-    def _take_gcs(self, day: str, attempts: int = 8) -> tuple[bool, int]:
-        from google.api_core import exceptions as gexc
-
-        from vidquery.service import storage
-
-        bucket_name, prefix = storage.split_gcs(self.uri or "")
-        blob = storage._client().bucket(bucket_name).blob(f"{prefix}/agent-calls-{day}.json")
-        for _ in range(attempts):
-            try:
-                blob.reload()
-                gen = blob.generation
-                used = int(json.loads(blob.download_as_bytes(if_generation_match=gen))["count"])
-            except gexc.NotFound:
-                gen, used = 0, 0
+        def step(doc: dict[str, Any]) -> tuple[dict[str, Any] | None, tuple[bool, int]]:
+            used = int(doc.get("count", 0))
             if used >= self.cap:
-                return False, used
-            try:
-                blob.upload_from_string(
-                    json.dumps({"day": day, "count": used + 1}),
-                    content_type="application/json",
-                    if_generation_match=gen,
-                )
-                return True, used + 1
-            except gexc.PreconditionFailed:
-                continue  # someone else counted at the same time; retry
-        log.warning("daily cap counter contended; refusing to be safe")
-        return False, self.cap
+                return None, (False, used)
+            return {"day": day, "count": used + 1}, (True, used + 1)
+
+        try:
+            return self.state.update(f"agent-calls-{day}.json", step)
+        except RuntimeError:
+            log.warning("daily cap counter contended; refusing to be safe")
+            return False, self.cap
+
+
+class LlmBudget:
+    """Caps what the llm service can cost, from the api's side, without waiting for billing data.
+
+    Every llm call is recorded as an interval. With instance-based billing (the GPU service) an
+    instance is billed from its start-up until it is shut down, up to ``idle_tail_s`` after the
+    last request, so the billed time is the union of [start - startup_s (if cold), end + tail]
+    over calls. The month's estimate is kept in a shared JSON document; once it reaches
+    ``monthly_usd`` the agent is refused until the month rolls over. ``daily_wakes`` limits how
+    many times a day a sleeping service may be woken up (each wake costs start-up + idle tail).
+    """
+
+    def __init__(
+        self,
+        monthly_usd: float,
+        cost_per_hour: float,
+        idle_tail_s: float,
+        startup_s: float,
+        daily_wakes: int,
+        state: JsonState,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        self.monthly_usd = monthly_usd
+        self.cost_per_s = cost_per_hour / 3600.0
+        self.idle_tail_s = idle_tail_s
+        self.startup_s = startup_s
+        self.daily_wakes = daily_wakes
+        self.state = state
+        self.clock = clock
+
+    def _names(self, now: float) -> tuple[str, str]:
+        t = dt.datetime.fromtimestamp(now, dt.UTC)
+        return f"llm-usage-{t:%Y-%m}.json", t.strftime("%Y-%m-%d")
+
+    def status(self) -> dict[str, Any]:
+        now = self.clock()
+        name, day = self._names(now)
+        doc = self.state.read(name)
+        billed = float(doc.get("billed_s", 0.0))
+        until = float(doc.get("billed_until", 0.0))
+        return {
+            "spent_usd": round(billed * self.cost_per_s, 2),
+            "budget_usd": self.monthly_usd,
+            "billed_hours": round(billed / 3600, 2),
+            "asleep": now >= until,
+            "wakes_today": int(doc.get("wakes", {}).get(day, 0)),
+            "daily_wakes": self.daily_wakes,
+        }
+
+    def admit(self) -> tuple[bool, str | None]:
+        st = self.status()
+        if st["spent_usd"] >= self.monthly_usd:
+            return False, (
+                f"The language model's budget for this month (${self.monthly_usd:.0f}) is used "
+                "up, so the agent is paused until the 1st. Search still works."
+            )
+        if st["asleep"] and st["wakes_today"] >= self.daily_wakes:
+            return False, (
+                "The language model is asleep and today's wake-ups are used up (each one costs a "
+                "GPU start-up). Search still works; the agent is back tomorrow (UTC)."
+            )
+        return True, None
+
+    def record(self, start: float, end: float) -> None:
+        name, day = self._names(start)
+        tail = self.idle_tail_s
+
+        def step(doc: dict[str, Any]) -> tuple[dict[str, Any], None]:
+            billed = float(doc.get("billed_s", 0.0))
+            until = float(doc.get("billed_until", 0.0))
+            wakes = dict(doc.get("wakes", {}))
+            if start >= until:  # the service was (estimated) asleep: a cold start
+                billed += self.startup_s + (end - start) + tail
+                wakes[day] = int(wakes.get(day, 0)) + 1
+            else:
+                billed += max(0.0, end + tail - until)
+            until = max(until, end + tail)
+            return {"billed_s": billed, "billed_until": until, "wakes": wakes}, None
+
+        try:
+            self.state.update(name, step)
+        except RuntimeError:
+            log.warning("llm usage document contended; one call was not recorded")

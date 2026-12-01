@@ -145,3 +145,29 @@ def test_agreement_and_queries(tmp_path: Path) -> None:
     assert tev.load_queries(q, "val") == ["x"]
     with pytest.raises(SystemExit):
         tev.load_queries(q, "train")
+
+
+def test_large_models_are_saved_with_external_data(
+    tiny_settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import onnx
+    import onnxruntime as ort
+
+    model = onnx.load(str(export_component(tiny_settings, "text_encoder", exporter="torchscript")))
+    assert not tev.too_big_for_protobuf(model)
+    assert tev.too_big_for_protobuf(model, limit=1000)  # the initializer bytes alone exceed it
+
+    class Huge:
+        graph = model.graph
+
+        def ByteSize(self) -> int:
+            raise RuntimeError("Failed to serialize proto")  # protobuf's > 2 GB behaviour
+
+    assert tev.too_big_for_protobuf(Huge(), limit=10**12)
+
+    monkeypatch.setattr(tev, "too_big_for_protobuf", lambda m, limit=0: True)
+    out = tmp_path / "big" / "model.onnx"
+    tev.save_model(model, out)
+    assert (tmp_path / "big" / "model.onnx.data").exists()
+    sess = ort.InferenceSession(str(out), providers=["CPUExecutionProvider"])
+    assert sess.get_inputs()[0].name
