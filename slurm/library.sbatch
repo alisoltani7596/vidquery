@@ -66,7 +66,7 @@ for m in "$VQ_SIGLIP_MODEL" "$VQ_VLM_MODEL"; do
     slug="${m//\//--}"
     rev=$(cat "$HF_HOME/hub/models--$slug/refs/main")
     if [[ ! -s "$HF_HOME/hub/models--$slug/snapshots/$rev/README.md" && ! -s "$CARDS/$slug.md" ]]; then
-        curl -sSfL -A "vidquery-build/0.1" -o "$CARDS/$slug.md" \
+        curl -sSfL -A "model-card-fetch/0.1 (research script)" -o "$CARDS/$slug.md" \
             "https://huggingface.co/$m/resolve/$rev/README.md" || echo "No model card for $m"
     fi
 done
