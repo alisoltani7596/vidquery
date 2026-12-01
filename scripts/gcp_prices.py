@@ -23,7 +23,7 @@ WANTED: dict[str, str] = {
     "Artifact Registry": r"Storage",
     "Cloud Storage": r"^Standard Storage|Download Worldwide|Class A|Class B",
     "Cloud Logging": r"Log Storage|Ingest",
-    "Cloud Monitoring": r"Uptime|Metric Volume|Monitoring API",
+    "Cloud Monitoring": r"Uptime|Metric Volume|Monitoring API|Alert|Condition|Time Series",
     "Cloud Trace": r"Spans",
     "Cloud Pub/Sub": r"Message Delivery|Throughput",
     "Cloud Build": r"Build time|e2-standard-2|default",
