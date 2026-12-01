@@ -17,6 +17,18 @@ resource "google_cloud_run_v2_service" "api" {
     service_account                  = google_service_account.api.email
     timeout                          = "300s"
     max_instance_request_concurrency = 16
+    execution_environment            = "EXECUTION_ENVIRONMENT_GEN2"
+
+    # The text encoder is read through a read-only Cloud Storage FUSE mount: downloading it would
+    # also hold the file in Cloud Run's in-memory filesystem on top of the loaded model.
+    volumes {
+      name = "text-encoder"
+      gcs {
+        bucket        = var.library_bucket
+        read_only     = true
+        mount_options = ["only-dir=models/text-encoder/${var.text_encoder_variant}"]
+      }
+    }
 
     scaling {
       min_instance_count = 0
@@ -46,7 +58,7 @@ resource "google_cloud_run_v2_service" "api" {
       }
       env {
         name  = "VQ_TEXT_ENCODER_URI"
-        value = "gs://${var.library_bucket}/models/text-encoder/${var.text_encoder_variant}"
+        value = "/models/text-encoder"
       }
       env {
         name  = "VQ_VECTOR_BACKEND"
@@ -73,15 +85,37 @@ resource "google_cloud_run_v2_service" "api" {
         value = "gs://${var.library_bucket}/state"
       }
       dynamic "env" {
-        for_each = local.llm_enabled ? {
-          VQ_LLM_URL   = "${google_cloud_run_v2_service.llm[0].uri}/v1"
-          VQ_LLM_MODEL = local.llm_model
-          VQ_LLM_AUTH  = "google-id-token"
-        } : {}
+        for_each = local.llm_enabled ? merge(
+          {
+            VQ_LLM_URL   = "${google_cloud_run_v2_service.llm[0].uri}/v1"
+            VQ_LLM_MODEL = local.llm_model
+            VQ_LLM_AUTH  = "google-id-token"
+          },
+          # Cost guard (LlmBudget). GPU: instance-based billing ($/h from the catalog: L4 +
+          # 4 vCPU + 16 GiB), ~15 min idle tail, ~3 min start-up, one wake-up a day.
+          # CPU: request-based billing (8 vCPU + 8 GiB), no idle tail.
+          var.llm_mode == "gpu" ? {
+            VQ_LLM_COST_PER_HOUR = "1.05"
+            VQ_LLM_IDLE_TAIL_S   = "900"
+            VQ_LLM_STARTUP_S     = "180"
+            VQ_LLM_BUDGET_USD    = "12"
+            VQ_LLM_DAILY_WAKES   = "1"
+            } : {
+            VQ_LLM_COST_PER_HOUR = "0.76"
+            VQ_LLM_IDLE_TAIL_S   = "0"
+            VQ_LLM_STARTUP_S     = "45"
+            VQ_LLM_BUDGET_USD    = "5"
+            VQ_LLM_DAILY_WAKES   = "50"
+          },
+        ) : {}
         content {
           name  = env.key
           value = env.value
         }
+      }
+      volume_mounts {
+        name       = "text-encoder"
+        mount_path = "/models/text-encoder"
       }
       startup_probe {
         http_get {

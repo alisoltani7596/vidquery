@@ -45,6 +45,7 @@ resource "google_cloud_run_v2_service" "llm" {
     timeout                          = "600s"
     max_instance_request_concurrency = var.llm_mode == "gpu" ? 8 : 2
     gpu_zonal_redundancy_disabled    = var.llm_mode == "gpu" ? true : null
+    execution_environment            = "EXECUTION_ENVIRONMENT_GEN2"
 
     scaling {
       min_instance_count = 0

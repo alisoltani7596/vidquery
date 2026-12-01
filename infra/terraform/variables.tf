@@ -55,7 +55,7 @@ variable "library_uri" {
 variable "text_encoder_variant" {
   description = "Winner of the text-encoder study, under gs://<library>/models/text-encoder/."
   type        = string
-  default     = "fp32"
+  default     = "fp16"
 }
 
 variable "api_image" {
@@ -71,9 +71,9 @@ variable "api_cpu" {
 }
 
 variable "api_memory" {
-  description = "Memory per api instance (sized from the text-encoder study)."
+  description = "Memory per api instance (sized from the text-encoder study: FP16 peaks at 4.6 GB)."
   type        = string
-  default     = "4Gi"
+  default     = "6Gi"
 }
 
 variable "api_max_instances" {
