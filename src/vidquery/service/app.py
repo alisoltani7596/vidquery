@@ -4,7 +4,8 @@
 
 Endpoints: ``GET /search``, ``GET /locate/{video_id}`` (+ ``/map``), ``GET /videos``,
 ``GET /health``, ``GET /metrics``; ``/media/...`` only when no public media bucket is
-configured (local runs). The agent and the frontend are added by later modules.
+configured (local runs); ``POST /agent`` (JSON) and ``POST /agent/stream`` (server-sent
+events with progress, including a "GPU warming up" state) when an llm is configured.
 """
 
 from __future__ import annotations
@@ -19,8 +20,9 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response, status
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+from pydantic import BaseModel, Field
 
 from vidquery import __version__
 from vidquery.service import storage
@@ -33,12 +35,17 @@ from vidquery.service.telemetry import PROCESS_START, Metrics, setup_logging, se
 log = logging.getLogger("vidquery.service")
 
 
+class AgentRequest(BaseModel):
+    question: str = Field(..., min_length=1, max_length=500)
+
+
 @dataclass
 class Components:
     catalog: Catalog
     engine: SearchEngine
     startup: dict[str, Any] = field(default_factory=dict)
-    agent: Any = None
+    llm: Any = None  # vidquery.service.llm.LLMClient (or a test double) when an llm is configured
+    frames: Any = None  # vidquery.service.frames.FrameSource
 
 
 def build_components(settings: ServiceSettings) -> Components:
@@ -70,6 +77,16 @@ def build_components(settings: ServiceSettings) -> Components:
     t_store = time.perf_counter() - t0
 
     engine = SearchEngine(settings, encoder, store, catalog)
+    llm = None
+    if settings.llm_url:
+        from vidquery.service.llm import LLMClient
+
+        llm = LLMClient(
+            settings.llm_url, settings.llm_model, settings.llm_auth, settings.llm_timeout_s
+        )
+    from vidquery.service.frames import FrameSource
+
+    frames = FrameSource(catalog, settings.cache_dir)
     t0 = time.perf_counter()
     engine.encode("warm up")  # first ONNX run allocates; keep it out of the first request
     t_warm = time.perf_counter() - t0
@@ -81,7 +98,7 @@ def build_components(settings: ServiceSettings) -> Components:
         "warmup_s": round(t_warm, 2),
         "store": {"backend": store.name, "rows": len(store)},
     }
-    return Components(catalog=catalog, engine=engine, startup=startup)
+    return Components(catalog=catalog, engine=engine, startup=startup, llm=llm, frames=frames)
 
 
 def create_app(
@@ -94,7 +111,9 @@ def create_app(
     state: dict[str, Any] = {"components": components, "first_request": True}
     limits = {
         "search": RateLimiter(settings.rate_limit_search_per_min),
-        "agent": RateLimiter(settings.rate_limit_agent_per_min, burst=2),
+        "agent": RateLimiter(
+            settings.rate_limit_agent_per_min, burst=settings.rate_limit_agent_burst
+        ),
     }
     daily_cap = DailyCap(settings.agent_daily_cap, settings.agent_counter_uri)
 
@@ -271,6 +290,104 @@ def create_app(
         result = LocateResult.model_validate(entry["result"])
         result = result.model_copy(update={"video": video_id})
         return HTMLResponse(render_map_html(result))
+
+    def new_agent() -> Any:
+        from vidquery.service.agent import Agent
+
+        comp = comps()
+        if comp.llm is None:
+            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "no llm configured")
+        return Agent(
+            comp.llm,
+            comp.engine,
+            comp.catalog,
+            comp.frames,
+            max_steps=settings.agent_max_steps,
+            tracer=tracer,
+            metrics=metrics,
+        )
+
+    def admit_agent(request: Request) -> None:
+        limited("agent", request)
+        allowed, _ = daily_cap.take()
+        if not allowed:
+            raise HTTPException(
+                status.HTTP_429_TOO_MANY_REQUESTS,
+                f"The demo's daily limit of {settings.agent_daily_cap} agent questions is "
+                "used up; it resets at 00:00 UTC. Search still works.",
+            )
+
+    @app.get("/agent/status")
+    def agent_status() -> dict[str, Any]:
+        comp = comps()
+        llm = comp.llm
+        return {
+            "configured": llm is not None,
+            "model": getattr(llm, "model", None),
+            "probably_cold": bool(llm.probably_cold()) if llm is not None else None,
+            "daily_cap": settings.agent_daily_cap,
+            "max_steps": settings.agent_max_steps,
+        }
+
+    @app.post("/agent")
+    def agent(req: AgentRequest, request: Request) -> dict[str, Any]:
+        agent_obj = new_agent()
+        admit_agent(request)
+        result = agent_obj.ask(req.question)
+        log.info(
+            "agent answered",
+            extra={
+                "json_fields": {
+                    "event": "agent",
+                    "steps": len(result.steps),
+                    "refused": result.refused,
+                    "cold_start": result.cold_start,
+                    "total_ms": result.total_ms,
+                    "tools": [c.name for s in result.steps for c in s.tool_calls],
+                    "error": result.error,
+                }
+            },
+        )
+        out: dict[str, Any] = result.model_dump()
+        return out
+
+    @app.post("/agent/stream")
+    def agent_stream(req: AgentRequest, request: Request) -> StreamingResponse:
+        import json as _json
+        import queue
+        import threading
+
+        agent_obj = new_agent()
+        admit_agent(request)
+        events: queue.Queue[dict[str, Any] | None] = queue.Queue()
+
+        def run() -> None:
+            try:
+                agent_obj.ask(req.question, on_event=events.put)
+            except Exception:  # pragma: no cover - surfaced to the client as an error event
+                log.exception("agent failed")
+                events.put({"type": "error", "detail": "agent failed"})
+            finally:
+                events.put(None)
+
+        threading.Thread(target=run, daemon=True).start()
+
+        def stream() -> Any:
+            while True:
+                try:
+                    ev = events.get(timeout=15)
+                except queue.Empty:
+                    yield ": keep-alive\n\n"
+                    continue
+                if ev is None:
+                    break
+                yield f"data: {_json.dumps(ev, default=str)}\n\n"
+
+        return StreamingResponse(
+            stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
     if not settings.media_base_url:
 

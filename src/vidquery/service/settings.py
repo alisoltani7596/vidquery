@@ -45,6 +45,7 @@ class ServiceSettings(BaseModel):
     # guardrails
     rate_limit_search_per_min: int = 30
     rate_limit_agent_per_min: int = 4
+    rate_limit_agent_burst: int = 2
     max_body_bytes: int = 16_384
 
     # telemetry
