@@ -42,3 +42,43 @@ variable "monthly_budget_usd" {
   type    = number
   default = 20
 }
+
+variable "library_uri" {
+  description = "gs:// root of the uploaded bundle (the directory holding manifest.json)."
+  type        = string
+}
+
+variable "text_encoder_variant" {
+  description = "Winner of the text-encoder study, under gs://<library>/models/text-encoder/."
+  type        = string
+  default     = "fp32"
+}
+
+variable "api_image" {
+  description = "api image (digest) built by CI. The placeholder only exists for the very first apply."
+  type        = string
+  default     = "us-docker.pkg.dev/cloudrun/container/hello"
+}
+
+variable "api_cpu" {
+  description = "vCPUs per api instance (sized from the text-encoder study)."
+  type        = string
+  default     = "2"
+}
+
+variable "api_memory" {
+  description = "Memory per api instance (sized from the text-encoder study)."
+  type        = string
+  default     = "4Gi"
+}
+
+variable "api_max_instances" {
+  type    = number
+  default = 2
+}
+
+variable "enable_api" {
+  description = "Create the api service. Off for the first apply, until the Lance table, media and text encoder are published."
+  type        = bool
+  default     = false
+}

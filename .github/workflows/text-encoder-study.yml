@@ -37,7 +37,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: pip install onnx onnxruntime onnxconverter-common tokenizers numpy polars
+      - name: Install (onnxruntime pinned to the api image's version)
+        run: |
+          ort=$(grep -E '^onnxruntime==' docker/requirements-api.txt)
+          pip install onnx "$ort" onnxconverter-common tokenizers numpy polars
       - name: Fetch the text encoder and embeddings
         run: |
           src=$(gcloud storage ls "gs://$LIB/library/**embeddings.parquet" | head -1)

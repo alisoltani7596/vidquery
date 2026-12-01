@@ -1,0 +1,125 @@
+name: Deploy
+
+# Continuous deployment to GCP after CI passes on main (or by hand). Keyless: GitHub's OIDC token
+# is exchanged through Workload Identity Federation for the deployer service account.
+#   build  -> api image pushed to Artifact Registry (tagged with the commit, deployed by digest)
+#   apply  -> terraform apply (infrastructure + Cloud Run revisions with the new image)
+#   smoke  -> GET /health and one GET /search against the live URL
+# Gated by the repo variable DEPLOY_ENABLED=true, so nothing deploys before the cost estimate
+# has been approved.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  REGION: ${{ vars.GCP_REGION }}
+  REGISTRY: ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT }}/vidquery
+
+jobs:
+  build:
+    if: >-
+      vars.DEPLOY_ENABLED == 'true' &&
+      (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      api_image: ${{ steps.push.outputs.api_image }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SA }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - run: gcloud auth configure-docker "$REGION-docker.pkg.dev" --quiet
+      - name: Build and push the api image
+        id: push
+        run: |
+          sha=$(git rev-parse --short=12 HEAD)
+          docker build -f docker/Dockerfile.api -t "$REGISTRY/api:$sha" .
+          docker push "$REGISTRY/api:$sha"
+          digest=$(docker inspect --format='{{index .RepoDigests 0}}' "$REGISTRY/api:$sha")
+          echo "api_image=$digest" >> "$GITHUB_OUTPUT"
+          echo "api image: $digest" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  apply:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      api_url: ${{ steps.out.outputs.api_url }}
+    defaults:
+      run:
+        working-directory: infra/terraform
+    env:
+      TF_VAR_project_id: ${{ vars.GCP_PROJECT }}
+      TF_VAR_project_number: ${{ vars.GCP_PROJECT_NUMBER }}
+      TF_VAR_region: ${{ vars.GCP_REGION }}
+      TF_VAR_billing_account: ${{ vars.GCP_BILLING_ACCOUNT }}
+      TF_VAR_alert_email: ${{ vars.ALERT_EMAIL }}
+      TF_VAR_state_bucket: ${{ vars.TF_STATE_BUCKET }}
+      TF_VAR_library_bucket: ${{ vars.LIBRARY_BUCKET }}
+      TF_VAR_library_uri: ${{ vars.LIBRARY_ROOT }}
+      TF_VAR_text_encoder_variant: ${{ vars.TEXT_ENCODER_VARIANT || 'fp32' }}
+      TF_VAR_api_cpu: ${{ vars.API_CPU || '2' }}
+      TF_VAR_api_memory: ${{ vars.API_MEMORY || '4Gi' }}
+      TF_VAR_enable_api: ${{ vars.ENABLE_API || 'false' }}
+      TF_VAR_api_image: ${{ needs.build.outputs.api_image }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SA }}
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.17.2"
+          terraform_wrapper: false
+      - run: terraform init -input=false -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}"
+      - run: terraform apply -input=false -auto-approve -no-color -lock-timeout=5m
+      - id: out
+        run: echo "api_url=$(terraform output -raw api_url)" >> "$GITHUB_OUTPUT"
+
+  smoke:
+    needs: apply
+    if: needs.apply.outputs.api_url != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      URL: ${{ needs.apply.outputs.api_url }}
+    steps:
+      - name: GET /health (waits out a cold start)
+        run: |
+          for i in $(seq 1 30); do
+            if curl -fsS --max-time 60 "$URL/health" -o health.json; then break; fi
+            sleep 10
+          done
+          python3 -m json.tool health.json | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 -c "import json,sys; d=json.load(open('health.json')); sys.exit(d['status'] != 'ok')"
+      - name: GET /search
+        run: |
+          curl -fsS --max-time 60 -w '\nHTTP %{http_code} in %{time_total}s\n' \
+            "$URL/search?q=a+man+in+a+black+jacket&k=3" -o search.json
+          python3 - <<'PY'
+          import json
+          d = json.load(open("search.json"))
+          assert d["segments"], "no segments"
+          for s in d["segments"]:
+              print(s["video_id"], s["start"], s["end"], round(s["score"], 3), s["clip_url"])
+          print("timings:", d["timings_ms"])
+          PY

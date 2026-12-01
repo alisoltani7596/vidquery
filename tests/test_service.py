@@ -149,3 +149,22 @@ def test_rate_limiter_daily_cap_and_logs() -> None:
     entry = json.loads(JsonFormatter().format(rec))
     assert entry["severity"] == "INFO" and entry["message"] == "hello you"
     assert entry["event"] == "request" and entry["latency_ms"] == 3.0
+
+
+def test_publish_library(bundle: Path, tmp_path: Path) -> None:
+    pytest.importorskip("lancedb")
+    import importlib.util
+    import sys
+
+    script = Path(__file__).resolve().parents[1] / "scripts" / "publish_library.py"
+    spec = importlib.util.spec_from_file_location("publish_library", script)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["publish_library"] = mod
+    spec.loader.exec_module(mod)
+    summary = mod.publish(bundle, tmp_path / "out")
+    assert summary["lance_rows"] == 64
+    assert (tmp_path / "out" / "media" / "videos" / "vid-a.mp4").exists()
+    thumbs = sorted((tmp_path / "out" / "media" / "thumbs" / "vid-b").glob("*.jpg"))
+    assert len(thumbs) == 16 and thumbs[0].name == "000000.jpg"
+    assert not list((tmp_path / "out" / "media").rglob("*.parquet"))  # media tree is media only

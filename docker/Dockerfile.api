@@ -1,0 +1,24 @@
+# CPU demo service (vidquery.service) for Cloud Run. No torch: vidquery is installed without its
+# dependencies and only the pinned service requirements are added. Models and data are NOT in
+# the image: the text encoder, catalog and LanceDB table are read from GCS at startup.
+#   docker build -f docker/Dockerfile.api -t vidquery-api .
+#   docker run --rm -p 8080:8080 -e VQ_LIBRARY_URI=/data/library -v $PWD/data:/data vidquery-api
+FROM python:3.11-slim
+
+ENV PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+WORKDIR /app
+COPY docker/requirements-api.txt ./requirements-api.txt
+RUN pip install -r requirements-api.txt
+COPY pyproject.toml README.md ./
+COPY src ./src
+RUN pip install --no-deps . && python -c "import vidquery.service.app"
+
+RUN useradd --create-home --uid 1000 app && mkdir -p /tmp/vidquery-cache && chown app /tmp/vidquery-cache
+USER app
+ENV PORT=8080 VQ_CACHE_DIR=/tmp/vidquery-cache
+EXPOSE 8080
+CMD ["sh", "-c", "exec uvicorn --factory vidquery.service.app:create_app --host 0.0.0.0 --port ${PORT} --workers 1 --timeout-keep-alive 75 --no-access-log"]
