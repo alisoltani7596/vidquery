@@ -8,6 +8,19 @@ from collections.abc import Iterable, Mapping
 from vidquery.types import Hit, Segment
 
 
+def filter_hits(hits: list[Hit], margin: float | None, min_score: float | None) -> list[Hit]:
+    """Keep hits close to the best one (and above an absolute floor)."""
+    if not hits:
+        return hits
+    best = max(h.score for h in hits)
+    return [
+        h
+        for h in hits
+        if (margin is None or h.score >= best - margin)
+        and (min_score is None or h.score >= min_score)
+    ]
+
+
 def merge_hits(
     hits: Iterable[Hit],
     gap_s: float,

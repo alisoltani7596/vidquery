@@ -17,7 +17,7 @@ from vidquery.config import Settings, resolve_device
 from vidquery.index import VectorIndex
 from vidquery.models.detector import PersonDetector
 from vidquery.models.encoder import ImageEncoder, TextEncoder, crop_with_margin
-from vidquery.segments import merge_hits
+from vidquery.segments import filter_hits, merge_hits
 from vidquery.types import Detection, Hit, Record, SampledFrame, Segment, VideoEntry
 from vidquery.verify import VLMVerifier
 from vidquery.video import VideoSource, open_video, prefetch
@@ -51,19 +51,6 @@ class _Timer:
 
     def add(self, stage: str, seconds: float) -> None:
         self.totals[stage] = self.totals.get(stage, 0.0) + seconds
-
-
-def filter_hits(hits: list[Hit], margin: float | None, min_score: float | None) -> list[Hit]:
-    """Keep hits close to the best one (and above an absolute floor)."""
-    if not hits:
-        return hits
-    best = max(h.score for h in hits)
-    return [
-        h
-        for h in hits
-        if (margin is None or h.score >= best - margin)
-        and (min_score is None or h.score >= min_score)
-    ]
 
 
 class VidQuery:

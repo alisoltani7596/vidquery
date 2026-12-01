@@ -1,0 +1,151 @@
+"""The CPU demo service on a tiny fake bundle: vector stores, search, geo, media, guardrails."""
+
+from __future__ import annotations
+
+import json
+import logging
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+pytest.importorskip("prometheus_client")
+pytest.importorskip("opentelemetry")
+pytest.importorskip("tokenizers")
+pytest.importorskip("polars")
+pytest.importorskip("pyarrow")
+
+from fastapi.testclient import TestClient
+
+from service_bundle import QUERIES, make_bundle
+from vidquery.config import Settings
+from vidquery.service.app import build_components, create_app
+from vidquery.service.guard import DailyCap, RateLimiter, client_ip
+from vidquery.service.settings import ServiceSettings
+from vidquery.service.telemetry import JsonFormatter
+from vidquery.service.vectorstore import InMemoryStore, read_parquet
+
+
+@pytest.fixture(scope="module")
+def bundle(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    root = tmp_path_factory.mktemp("bundle")
+    tiny = Settings.model_validate(
+        {
+            "device": "cpu",
+            "artifacts_dir": str(root.parent / "artifacts"),
+            "detector": {"model": "tiny"},
+            "encoder": {"model": "tiny"},
+        }
+    )
+    return make_bundle(root / "library", tiny)
+
+
+def settings_for(bundle: Path, **kw: object) -> ServiceSettings:
+    return ServiceSettings.model_validate(
+        {"library_uri": str(bundle), "log_json": False, "threads": 1, **kw}
+    )
+
+
+@pytest.fixture(scope="module")
+def client(bundle: Path) -> TestClient:
+    s = settings_for(bundle)
+    app = create_app(s, build_components(s))
+    with TestClient(app) as c:
+        yield c  # type: ignore[misc]
+
+
+def test_search_finds_planted_segments(client: TestClient) -> None:
+    for query, (vid, t0, t1) in QUERIES.items():
+        r = client.get("/search", params={"q": query})
+        assert r.status_code == 200, r.text
+        body = r.json()
+        top = body["segments"][0]
+        assert top["video_id"] == vid
+        assert top["start"] <= t0 + 0.3 and top["end"] >= t1 - 0.3
+        assert top["clip_url"].startswith(f"/media/videos/{vid}.mp4#t=")
+        assert top["thumbnail_url"].endswith(f"{top['best_frame_index']:06d}.jpg")
+        assert top["boxes"] and all(len(b["box"]) == 4 for b in top["boxes"])
+        assert top["caption"].startswith(vid) and top["license"] == "CC BY 4.0"
+        assert set(body["timings_ms"]) == {"encode_text", "vector_search", "merge"}
+    r = client.get("/search", params={"q": "red jacket", "video_id": "vid-b"})
+    assert all(s["video_id"] == "vid-b" for s in r.json()["segments"])
+    assert client.get("/search", params={"q": "x", "video_id": "nope"}).status_code == 404
+    assert client.get("/search", params={"q": "a" * 400}).status_code == 422
+
+
+def test_health_videos_locate_media_metrics(client: TestClient) -> None:
+    h = client.get("/health").json()
+    assert h["status"] == "ok" and h["videos"] == 2
+    assert h["startup"]["store"] == {"backend": "faiss", "rows": 64}
+    assert h["startup"]["text_encoder"]["load_s"] >= 0
+    vids = client.get("/videos").json()
+    assert [v["video_id"] for v in vids] == ["vid-a", "vid-b"]
+    assert vids[0]["has_geo"] and not vids[1]["has_geo"]
+    loc = client.get("/locate/vid-a").json()
+    assert loc["result"]["estimate"]["radius_km"] == 31.0 and loc["map_url"] == "/locate/vid-a/map"
+    page = client.get("/locate/vid-a/map")
+    assert page.status_code == 200 and "L.circle" in page.text
+    assert client.get("/locate/vid-b").status_code == 404
+    assert client.get("/locate/nope").status_code == 404
+    thumb = client.get("/media/thumbs/vid-a/000010.jpg")
+    assert thumb.status_code == 200 and thumb.content[:2] == b"\xff\xd8"
+    video = client.get("/media/videos/vid-a.mp4")
+    assert video.status_code == 200 and len(video.content) > 1000
+    m = client.get("/metrics").text
+    assert "vq_http_requests_total" in m and 'route="/search"' in m
+
+
+def test_guardrails(bundle: Path) -> None:
+    s = settings_for(bundle, rate_limit_search_per_min=2, max_body_bytes=100)
+    app = create_app(s, build_components(s))
+    with TestClient(app) as c:
+        codes = [c.get("/search", params={"q": "dog"}).status_code for _ in range(3)]
+        assert codes == [200, 200, 429]
+        r = c.get("/search", params={"q": "dog"}, headers={"x-forwarded-for": "9.9.9.9"})
+        assert r.status_code == 200  # another client has its own bucket
+        big = c.post("/agent", content=b"x" * 500, headers={"content-type": "application/json"})
+        assert big.status_code == 413
+
+
+def test_lancedb_matches_faiss(bundle: Path, tmp_path: Path) -> None:
+    pytest.importorskip("lancedb")
+    from vidquery.service.vectorstore import LanceStore, build_lance
+
+    rows, vectors = read_parquet(bundle / "embeddings.parquet")
+    mem = InMemoryStore(rows, vectors)
+    assert build_lance(bundle / "embeddings.parquet", str(tmp_path / "ldb")) == len(rows)
+    lance = LanceStore(str(tmp_path / "ldb"))
+    assert len(lance) == len(mem) == 64
+    rng = np.random.default_rng(1)
+    for _ in range(5):
+        q = rng.normal(size=vectors.shape[1]).astype(np.float32)
+        q /= np.linalg.norm(q)
+        a, b = mem.search(q, 10), lance.search(q, 10)
+        assert [r.id for r, _ in a] == [r.id for r, _ in b]
+        assert np.allclose([s for _, s in a], [s for _, s in b], atol=1e-5)
+        filt = lance.search(q, 5, ["vid-b"])
+        assert filt and all(r.video_id == "vid-b" for r, _ in filt)
+        assert [r.id for r, _ in filt] == [r.id for r, _ in mem.search(q, 5, ["vid-b"])]
+    with pytest.raises(ValueError):
+        lance.search(q, 5, ["x'; drop table"])
+    s = settings_for(bundle, vector_backend="lancedb", lancedb_uri=str(tmp_path / "ldb"))
+    with TestClient(create_app(s, build_components(s))) as c:
+        top = c.get("/search", params={"q": "red jacket"}).json()["segments"][0]
+        assert top["video_id"] == "vid-a"
+        assert c.get("/health").json()["startup"]["store"]["backend"] == "lancedb"
+
+
+def test_rate_limiter_daily_cap_and_logs() -> None:
+    rl = RateLimiter(per_minute=60, burst=2)
+    assert rl.check("a", now=0.0) == 0.0 and rl.check("a", now=0.0) == 0.0
+    assert rl.check("a", now=0.0) == pytest.approx(1.0)
+    assert rl.check("a", now=1.0) == 0.0  # one token refilled after a second
+    assert client_ip("1.2.3.4, 10.0.0.1", "10.0.0.2") == "1.2.3.4"
+    assert client_ip(None, "10.0.0.2") == "10.0.0.2"
+    cap = DailyCap(2)
+    assert cap.take() == (True, 1) and cap.take() == (True, 2) and cap.take() == (False, 2)
+    rec = logging.LogRecord("x", logging.INFO, __file__, 1, "hello %s", ("you",), None)
+    rec.json_fields = {"event": "request", "latency_ms": 3.0}
+    entry = json.loads(JsonFormatter().format(rec))
+    assert entry["severity"] == "INFO" and entry["message"] == "hello you"
+    assert entry["event"] == "request" and entry["latency_ms"] == 3.0
