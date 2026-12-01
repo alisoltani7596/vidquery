@@ -72,6 +72,17 @@ resource "google_cloud_run_v2_service" "api" {
         name  = "VQ_AGENT_COUNTER_URI"
         value = "gs://${var.library_bucket}/state"
       }
+      dynamic "env" {
+        for_each = local.llm_enabled ? {
+          VQ_LLM_URL   = "${google_cloud_run_v2_service.llm[0].uri}/v1"
+          VQ_LLM_MODEL = local.llm_model
+          VQ_LLM_AUTH  = "google-id-token"
+        } : {}
+        content {
+          name  = env.key
+          value = env.value
+        }
+      }
       startup_probe {
         http_get {
           path = "/health"

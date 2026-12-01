@@ -1,0 +1,73 @@
+name: LLM weights
+
+# Copies model weights from Hugging Face into the private library bucket
+# (gs://$LIBRARY_BUCKET/models/llm/), where the llm service reads them through a read-only
+# Cloud Storage FUSE mount. Run once per model change.
+#   cpu: unsloth/Qwen3.5-2B-GGUF Q4_K_M + mmproj-F16 (llama.cpp fallback, ~2 GB)
+#   gpu: Qwen/Qwen3.5-4B safetensors (vLLM on an L4, ~9.3 GB)
+on:
+  workflow_dispatch:
+    inputs:
+      which:
+        description: cpu, gpu or both
+        default: cpu
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      W: ${{ runner.temp }}/weights
+      LIB: ${{ vars.LIBRARY_BUCKET }}
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SA }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install "huggingface_hub>=0.30"
+      - name: CPU weights (llama.cpp)
+        if: inputs.which != 'gpu'
+        run: |
+          python - <<'PY'
+          import json, os
+          from huggingface_hub import HfApi, snapshot_download
+          repo = "unsloth/Qwen3.5-2B-GGUF"
+          rev = HfApi().model_info(repo).sha
+          out = os.path.join(os.environ["W"], "gguf")
+          snapshot_download(repo, revision=rev, local_dir=out,
+                            allow_patterns=["Qwen3.5-2B-Q4_K_M.gguf", "mmproj-F16.gguf"])
+          json.dump({"repo": repo, "revision": rev, "license": "apache-2.0"},
+                    open(os.path.join(out, "revision.json"), "w"))
+          print(repo, rev)
+          PY
+          rm -rf "$W/gguf/.cache"
+          gcloud storage rsync --recursive "$W/gguf" "gs://$LIB/models/llm/gguf"
+      - name: GPU weights (vLLM)
+        if: inputs.which != 'cpu'
+        run: |
+          python - <<'PY'
+          import json, os
+          from huggingface_hub import HfApi, snapshot_download
+          repo = "Qwen/Qwen3.5-4B"
+          rev = HfApi().model_info(repo).sha
+          out = os.path.join(os.environ["W"], "qwen3.5-4b")
+          snapshot_download(repo, revision=rev, local_dir=out, ignore_patterns=["*.md", ".gitattributes"])
+          json.dump({"repo": repo, "revision": rev, "license": "apache-2.0"},
+                    open(os.path.join(out, "revision.json"), "w"))
+          print(repo, rev)
+          PY
+          rm -rf "$W/qwen3.5-4b/.cache"
+          gcloud storage rsync --recursive "$W/qwen3.5-4b" "gs://$LIB/models/llm/qwen3.5-4b"
+      - run: gcloud storage du --readable-sizes "gs://$LIB/models/llm/*"

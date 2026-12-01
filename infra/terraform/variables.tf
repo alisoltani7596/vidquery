@@ -82,3 +82,24 @@ variable "enable_api" {
   type        = bool
   default     = false
 }
+
+variable "llm_mode" {
+  description = "off: no llm service; cpu: llama.cpp with a quantized Qwen3.5-2B (fallback); gpu: vLLM with Qwen3.5-4B on one L4."
+  type        = string
+  default     = "off"
+  validation {
+    condition     = contains(["off", "cpu", "gpu"], var.llm_mode)
+    error_message = "llm_mode must be off, cpu or gpu."
+  }
+}
+
+variable "llm_cpu_image" {
+  description = "llama.cpp server image mirrored into Artifact Registry by the deploy workflow."
+  type        = string
+  default     = ""
+}
+
+variable "vllm_image" {
+  type    = string
+  default = "docker.io/vllm/vllm-openai:v0.17.1"
+}

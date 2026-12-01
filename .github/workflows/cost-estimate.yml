@@ -45,6 +45,7 @@ jobs:
       TF_VAR_api_cpu: ${{ vars.API_CPU || '2' }}
       TF_VAR_api_memory: ${{ vars.API_MEMORY || '4Gi' }}
       TF_VAR_enable_api: ${{ vars.ENABLE_API || 'false' }}
+      TF_VAR_llm_mode: ${{ vars.LLM_MODE || 'off' }}
     steps:
       - uses: actions/checkout@v4
       - uses: google-github-actions/auth@v2
