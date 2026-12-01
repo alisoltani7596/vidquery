@@ -14,10 +14,12 @@ through Workload Identity Federation (no service account keys exist).
 | images | Artifact Registry `us-central1-docker.pkg.dev/vidquery-demo/vidquery` |
 | dashboard, alerts, uptime check | Cloud Monitoring, "vidquery demo" |
 
-GitHub repository variables drive the workflows: `GCP_PROJECT`, `GCP_PROJECT_NUMBER`,
-`GCP_REGION`, `GCP_BILLING_ACCOUNT`, `GCP_WIF_PROVIDER`, `GCP_DEPLOY_SA`, `TF_STATE_BUCKET`,
-`LIBRARY_BUCKET`, `LIBRARY_ROOT`, `ALERT_EMAIL`, and the switches `DEPLOY_ENABLED`,
-`ENABLE_API`, `LLM_MODE` (`off`/`cpu`/`gpu`), `TEXT_ENCODER_VARIANT`, `API_CPU`, `API_MEMORY`.
+Workflow settings live in `infra/deploy.env` (committed, non-secret IDs and switches, read by
+`infra/load-config.sh`): project, WIF provider, deployer service account, buckets, and the
+switches `DEPLOY_ENABLED`, `ENABLE_API`, `LLM_MODE` (`off`/`cpu`/`gpu`), `TEXT_ENCODER_VARIANT`,
+`API_CPU`, `API_MEMORY`. Changing a switch is a commit to `main`. The alert email is the
+repository secret `ALERT_EMAIL`. The billing account and project number are looked up by
+Terraform.
 
 ## Deploy
 
@@ -25,20 +27,20 @@ Normal path: push to `main`. CI (`ci.yml`) runs lint, types, tests and the CPU i
 success `deploy.yml` builds and pushes the api image (deployed by digest), runs
 `terraform apply`, then smoke-tests `GET /health` and one `GET /search`.
 
-By hand: Actions → Deploy → Run workflow (main). To change the llm backend, set the repo
-variable `LLM_MODE` and run Deploy.
+By hand: Actions → Deploy → Run workflow (main). To change the llm backend, set `LLM_MODE` in
+`infra/deploy.env` and push.
 
 One-time steps, in order (already done for the live demo):
 
 1. `bash infra/bootstrap.sh` from a logged-in gcloud (state bucket, library bucket + upload,
    deployer service account, WIF pool/provider).
-2. Set the repository variables printed by the bootstrap.
+2. Put the IDs printed by the bootstrap in `infra/deploy.env`; add the `ALERT_EMAIL` secret.
 3. Run **Text encoder study** (publishes the smallest text encoder that keeps >= 95% of the
-   FP32 top-10 hits on the val queries) and set `TEXT_ENCODER_VARIANT`, `API_CPU`, `API_MEMORY`.
-4. Run **Deploy** with `DEPLOY_ENABLED=true` (creates the foundation: buckets, registry, IAM,
+   FP32 top-10 hits on the val queries) and set `TEXT_ENCODER_VARIANT`, `API_CPU`, `API_MEMORY` in `infra/deploy.env`.
+4. Set `DEPLOY_ENABLED=true` and push (or run **Deploy**) (creates the foundation: buckets, registry, IAM,
    budget, kill switch, monitoring).
 5. Run **Publish library** (Lance table + public media) and **LLM weights**.
-6. Set `ENABLE_API=true` and `LLM_MODE=cpu` (or `gpu`) and run **Deploy**.
+6. Set `ENABLE_API=true` and `LLM_MODE=cpu` (or `gpu`) and push.
 
 ## Rollback
 

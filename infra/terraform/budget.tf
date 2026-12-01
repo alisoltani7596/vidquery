@@ -10,6 +10,7 @@ resource "google_pubsub_topic" "budget" {
 }
 
 resource "google_monitoring_notification_channel" "email" {
+  count        = nonsensitive(var.alert_email != "") ? 1 : 0
   display_name = "vidquery owner email"
   type         = "email"
   labels = {
@@ -19,11 +20,11 @@ resource "google_monitoring_notification_channel" "email" {
 }
 
 resource "google_billing_budget" "monthly" {
-  billing_account = var.billing_account
+  billing_account = local.billing_account
   display_name    = "vidquery-demo monthly"
 
   budget_filter {
-    projects               = ["projects/${var.project_number}"]
+    projects               = ["projects/${local.project_number}"]
     calendar_period        = "MONTH"
     credit_types_treatment = "EXCLUDE_ALL_CREDITS"
   }
@@ -48,7 +49,7 @@ resource "google_billing_budget" "monthly" {
   all_updates_rule {
     pubsub_topic                     = google_pubsub_topic.budget.id
     schema_version                   = "1.0"
-    monitoring_notification_channels = [google_monitoring_notification_channel.email.id]
+    monitoring_notification_channels = local.alert_channels
     disable_default_iam_recipients   = false
   }
   depends_on = [google_project_service.enabled]

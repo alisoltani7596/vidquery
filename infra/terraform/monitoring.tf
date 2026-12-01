@@ -112,7 +112,7 @@ resource "google_monitoring_alert_policy" "uptime" {
       }
     }
   }
-  notification_channels = [google_monitoring_notification_channel.email.id]
+  notification_channels = local.alert_channels
   documentation {
     content   = "The api's /health check failed from more than one region. See docs/runbook.md#api-down."
     mime_type = "text/markdown"
@@ -136,7 +136,7 @@ resource "google_monitoring_alert_policy" "errors" {
       }
     }
   }
-  notification_channels = [google_monitoring_notification_channel.email.id]
+  notification_channels = local.alert_channels
   documentation {
     content   = "More than 5 server errors in 10 minutes. See docs/runbook.md#errors."
     mime_type = "text/markdown"
@@ -161,7 +161,7 @@ resource "google_monitoring_alert_policy" "latency" {
       }
     }
   }
-  notification_channels = [google_monitoring_notification_channel.email.id]
+  notification_channels = local.alert_channels
   documentation {
     content   = "Search p95 above 5 s for 15 minutes. See docs/runbook.md#slow."
     mime_type = "text/markdown"
@@ -187,7 +187,7 @@ resource "google_monitoring_alert_policy" "llm_long_running" {
       }
     }
   }
-  notification_channels = [google_monitoring_notification_channel.email.id]
+  notification_channels = local.alert_channels
   documentation {
     content   = "The llm service (GPU in gpu mode) has had an instance for an hour. Check traffic and the agent cap; see docs/runbook.md#gpu-cost."
     mime_type = "text/markdown"

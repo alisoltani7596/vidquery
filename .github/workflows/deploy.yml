@@ -2,11 +2,10 @@ name: Deploy
 
 # Continuous deployment to GCP after CI passes on main (or by hand). Keyless: GitHub's OIDC token
 # is exchanged through Workload Identity Federation for the deployer service account.
+#   config -> reads infra/deploy.env; nothing below runs unless DEPLOY_ENABLED=true there
 #   build  -> api image pushed to Artifact Registry (tagged with the commit, deployed by digest)
 #   apply  -> terraform apply (infrastructure + Cloud Run revisions with the new image)
 #   smoke  -> GET /health and one GET /search against the live URL
-# Gated by the repo variable DEPLOY_ENABLED=true, so nothing deploys before the cost estimate
-# has been approved.
 on:
   workflow_run:
     workflows: [CI]
@@ -22,15 +21,27 @@ permissions:
   contents: read
   id-token: write
 
-env:
-  REGION: ${{ vars.GCP_REGION }}
-  REGISTRY: ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT }}/vidquery
-
 jobs:
+  config:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    outputs:
+      enabled: ${{ steps.cfg.outputs.enabled }}
+      sha: ${{ steps.cfg.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - id: cfg
+        run: |
+          source infra/deploy.env
+          echo "enabled=$DEPLOY_ENABLED" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "DEPLOY_ENABLED=$DEPLOY_ENABLED ENABLE_API=$ENABLE_API LLM_MODE=$LLM_MODE" | tee -a "$GITHUB_STEP_SUMMARY"
+
   build:
-    if: >-
-      vars.DEPLOY_ENABLED == 'true' &&
-      (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success')
+    needs: config
+    if: needs.config.outputs.enabled == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
@@ -39,13 +50,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          ref: ${{ needs.config.outputs.sha }}
+      - name: Load deploy config
+        run: bash infra/load-config.sh
       - uses: google-github-actions/auth@v2
         with:
-          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
-          service_account: ${{ vars.GCP_DEPLOY_SA }}
+          workload_identity_provider: ${{ env.GCP_WIF_PROVIDER }}
+          service_account: ${{ env.GCP_DEPLOY_SA }}
       - uses: google-github-actions/setup-gcloud@v2
-      - run: gcloud auth configure-docker "$REGION-docker.pkg.dev" --quiet
+      - run: gcloud auth configure-docker "$GCP_REGION-docker.pkg.dev" --quiet
       - name: Build and push the api image
         id: push
         run: |
@@ -57,9 +70,9 @@ jobs:
           echo "api image: $digest" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Mirror the llama.cpp server image (CPU llm fallback)
         id: llamacpp
-        if: vars.LLM_MODE == 'cpu'
+        if: env.LLM_MODE == 'cpu'
         run: |
-          src="ghcr.io/ggml-org/llama.cpp:${{ vars.LLAMACPP_TAG || 'server' }}"
+          src="ghcr.io/ggml-org/llama.cpp:${LLAMACPP_TAG:-server}"
           docker pull "$src"
           ref=$(docker inspect --format='{{index .RepoDigests 0}}' "$src")
           short="${ref##*sha256:}"
@@ -72,45 +85,35 @@ jobs:
           echo "llama.cpp: $ref -> $digest" | tee -a "$GITHUB_STEP_SUMMARY"
 
   apply:
-    needs: build
+    needs: [config, build]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
       api_url: ${{ steps.out.outputs.api_url }}
-    defaults:
-      run:
-        working-directory: infra/terraform
     env:
-      TF_VAR_project_id: ${{ vars.GCP_PROJECT }}
-      TF_VAR_project_number: ${{ vars.GCP_PROJECT_NUMBER }}
-      TF_VAR_region: ${{ vars.GCP_REGION }}
-      TF_VAR_billing_account: ${{ vars.GCP_BILLING_ACCOUNT }}
-      TF_VAR_alert_email: ${{ vars.ALERT_EMAIL }}
-      TF_VAR_state_bucket: ${{ vars.TF_STATE_BUCKET }}
-      TF_VAR_library_bucket: ${{ vars.LIBRARY_BUCKET }}
-      TF_VAR_library_uri: ${{ vars.LIBRARY_ROOT }}
-      TF_VAR_text_encoder_variant: ${{ vars.TEXT_ENCODER_VARIANT || 'fp32' }}
-      TF_VAR_api_cpu: ${{ vars.API_CPU || '2' }}
-      TF_VAR_api_memory: ${{ vars.API_MEMORY || '4Gi' }}
-      TF_VAR_enable_api: ${{ vars.ENABLE_API || 'false' }}
+      TF_VAR_alert_email: ${{ secrets.ALERT_EMAIL }}
       TF_VAR_api_image: ${{ needs.build.outputs.api_image }}
-      TF_VAR_llm_mode: ${{ vars.LLM_MODE || 'off' }}
       TF_VAR_llm_cpu_image: ${{ needs.build.outputs.llm_cpu_image }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          ref: ${{ needs.config.outputs.sha }}
+      - name: Load deploy config
+        run: bash infra/load-config.sh
       - uses: google-github-actions/auth@v2
         with:
-          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
-          service_account: ${{ vars.GCP_DEPLOY_SA }}
+          workload_identity_provider: ${{ env.GCP_WIF_PROVIDER }}
+          service_account: ${{ env.GCP_DEPLOY_SA }}
       - uses: hashicorp/setup-terraform@v3
         with:
           terraform_version: "1.17.2"
           terraform_wrapper: false
-      - run: terraform init -input=false -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}"
-      - run: terraform apply -input=false -auto-approve -no-color -lock-timeout=5m
+      - working-directory: infra/terraform
+        run: terraform init -input=false -backend-config="bucket=$TF_STATE_BUCKET"
+      - working-directory: infra/terraform
+        run: terraform apply -input=false -auto-approve -no-color -lock-timeout=5m
       - id: out
+        working-directory: infra/terraform
         run: echo "api_url=$(terraform output -raw api_url)" >> "$GITHUB_OUTPUT"
 
   smoke:

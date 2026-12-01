@@ -15,16 +15,16 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    env:
-      W: ${{ runner.temp }}/publish
-      LIB: ${{ vars.LIBRARY_BUCKET }}
-      MEDIA: ${{ vars.GCP_PROJECT }}-media
     steps:
       - uses: actions/checkout@v4
+      - name: Load deploy config
+        run: |
+          bash infra/load-config.sh
+          echo "W=$RUNNER_TEMP/publish" >> "$GITHUB_ENV"
       - uses: google-github-actions/auth@v2
         with:
-          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
-          service_account: ${{ vars.GCP_DEPLOY_SA }}
+          workload_identity_provider: ${{ env.GCP_WIF_PROVIDER }}
+          service_account: ${{ env.GCP_DEPLOY_SA }}
       - uses: google-github-actions/setup-gcloud@v2
       - uses: actions/setup-python@v5
         with:
@@ -33,7 +33,7 @@ jobs:
         run: pip install --no-deps . && pip install -r docker/requirements-api.txt
       - name: Fetch the bundle (no text encoder)
         run: |
-          root="${{ vars.LIBRARY_ROOT }}"
+          root="${{ env.LIBRARY_ROOT }}"
           mkdir -p "$W/bundle"
           gcloud storage cp "$root/manifest.json" "$root/embeddings.parquet" "$root/captions.jsonl" "$W/bundle/"
           gcloud storage cp --recursive "$root/videos" "$W/bundle/"
@@ -43,8 +43,8 @@ jobs:
       - name: Sync to GCS
         run: |
           gcloud storage rsync --recursive --delete-unmatched-destination-objects \
-            "$W/out/lancedb" "gs://$LIB/lancedb"
+            "$W/out/lancedb" "gs://$LIBRARY_BUCKET/lancedb"
           gcloud storage rsync --recursive --delete-unmatched-destination-objects \
-            --cache-control="public, max-age=86400" "$W/out/media" "gs://$MEDIA"
-          gcloud storage du --summarize --readable-sizes "gs://$LIB/lancedb" "gs://$MEDIA"
+            --cache-control="public, max-age=86400" "$W/out/media" "gs://$GCP_PROJECT-media"
+          gcloud storage du --summarize --readable-sizes "gs://$LIBRARY_BUCKET/lancedb" "gs://$GCP_PROJECT-media"
           cat "$W/out/publish.json" >> "$GITHUB_STEP_SUMMARY"

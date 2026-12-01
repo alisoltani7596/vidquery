@@ -20,19 +20,20 @@ jobs:
   study:
     runs-on: ubuntu-latest
     timeout-minutes: 90
-    env:
-      W: ${{ runner.temp }}/te
-      LIB: ${{ vars.LIBRARY_BUCKET }}
     steps:
       - name: Free disk space (the variants need ~10 GB)
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h /
       - uses: actions/checkout@v4
+      - name: Load deploy config
+        run: |
+          bash infra/load-config.sh
+          echo "W=$RUNNER_TEMP/te" >> "$GITHUB_ENV"
       - uses: google-github-actions/auth@v2
         with:
-          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
-          service_account: ${{ vars.GCP_DEPLOY_SA }}
+          workload_identity_provider: ${{ env.GCP_WIF_PROVIDER }}
+          service_account: ${{ env.GCP_DEPLOY_SA }}
       - uses: google-github-actions/setup-gcloud@v2
       - uses: actions/setup-python@v5
         with:
@@ -43,7 +44,7 @@ jobs:
           pip install onnx "$ort" onnxconverter-common tokenizers numpy polars
       - name: Fetch the text encoder and embeddings
         run: |
-          src=$(gcloud storage ls "gs://$LIB/library/**embeddings.parquet" | head -1)
+          src=$(gcloud storage ls "gs://$LIBRARY_BUCKET/library/**embeddings.parquet" | head -1)
           root="${src%/embeddings.parquet}"
           echo "bundle root: $root"
           mkdir -p "$W/library"
@@ -69,6 +70,6 @@ jobs:
           winner=$(python -c "import json,sys; print(json.load(open(sys.argv[1]))['winner'])" \
             "$W/text-encoder.json")
           gcloud storage rsync --recursive --delete-unmatched-destination-objects \
-            "$W/variants/$winner" "gs://$LIB/models/text-encoder/$winner"
-          gcloud storage cp "$W/text-encoder.json" "gs://$LIB/models/text-encoder/study.json"
-          echo "Published $winner to gs://$LIB/models/text-encoder/$winner" | tee -a "$GITHUB_STEP_SUMMARY"
+            "$W/variants/$winner" "gs://$LIBRARY_BUCKET/models/text-encoder/$winner"
+          gcloud storage cp "$W/text-encoder.json" "gs://$LIBRARY_BUCKET/models/text-encoder/study.json"
+          echo "Published $winner to gs://$LIBRARY_BUCKET/models/text-encoder/$winner" | tee -a "$GITHUB_STEP_SUMMARY"

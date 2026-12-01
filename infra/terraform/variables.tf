@@ -4,7 +4,9 @@ variable "project_id" {
 }
 
 variable "project_number" {
-  type = string
+  description = "Defaults to the project's own number (looked up)."
+  type        = string
+  default     = ""
 }
 
 variable "region" {
@@ -13,8 +15,9 @@ variable "region" {
 }
 
 variable "billing_account" {
-  description = "Billing account ID (XXXXXX-XXXXXX-XXXXXX) the budget is attached to."
+  description = "Billing account ID for the budget. Defaults to the account linked to the project."
   type        = string
+  default     = ""
   sensitive   = true
 }
 
@@ -24,8 +27,9 @@ variable "github_repo" {
 }
 
 variable "alert_email" {
-  description = "Where budget, uptime and error alerts go. Sensitive so plans in public CI logs redact it."
+  description = "Where budget, uptime and error alerts go (repository secret ALERT_EMAIL). Sensitive so plans in public CI logs redact it; empty means no email channel."
   type        = string
+  default     = ""
   sensitive   = true
 }
 

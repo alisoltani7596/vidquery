@@ -19,14 +19,14 @@ jobs:
   checks:
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    env:
-      REGION: ${{ vars.GCP_REGION }}
     steps:
       - uses: actions/checkout@v4
+      - name: Load deploy config
+        run: bash infra/load-config.sh
       - uses: google-github-actions/auth@v2
         with:
-          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
-          service_account: ${{ vars.GCP_DEPLOY_SA }}
+          workload_identity_provider: ${{ env.GCP_WIF_PROVIDER }}
+          service_account: ${{ env.GCP_DEPLOY_SA }}
       - uses: google-github-actions/setup-gcloud@v2
       - uses: actions/setup-python@v5
         with:
@@ -34,10 +34,10 @@ jobs:
       - name: Install
         run: |
           pip install --no-deps . && pip install httpx pydantic "locust>=2.30"
-          echo "URL=$(gcloud run services describe vidquery-api --region "$REGION" --format='value(status.url)')" >> "$GITHUB_ENV"
+          echo "URL=$(gcloud run services describe vidquery-api --region "$GCP_REGION" --format='value(status.url)')" >> "$GITHUB_ENV"
       - name: Cold start
         if: contains(inputs.checks, 'coldstart')
-        run: python scripts/coldstart.py --region "$REGION" --runs 3 | tee coldstart.jsonl
+        run: python scripts/coldstart.py --region "$GCP_REGION" --runs 3 | tee coldstart.jsonl
       - name: Warm load test
         if: contains(inputs.checks, 'loadtest')
         run: |

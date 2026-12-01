@@ -1,4 +1,11 @@
+data "google_project" "this" {
+  project_id = var.project_id
+}
+
 locals {
+  project_number  = var.project_number != "" ? var.project_number : data.google_project.this.number
+  billing_account = var.billing_account != "" ? var.billing_account : data.google_project.this.billing_account
+  alert_channels  = [for c in google_monitoring_notification_channel.email : c.id]
   services = [
     "artifactregistry.googleapis.com",
     "billingbudgets.googleapis.com",
