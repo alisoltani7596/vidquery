@@ -698,8 +698,11 @@ def _report_md(m: dict[str, Any], pack: dict[str, Any] | None) -> str:
             f"{'–' if err is None else f'{err:,.0f} km'} |"
         )
     lines += ["", "## Text encoder on the CPU", ""]
+    opset = te.get("opset")
+    if isinstance(opset, dict):  # older stats files
+        opset = opset.get("ai.onnx")
     lines += [
-        f"FP32 ONNX (opset {te.get('opset')}), the same export as `results/parity.md`, run "
+        f"FP32 ONNX (opset {opset}), the same export as `results/parity.md`, run "
         f"with onnxruntime's CPU provider. {te.get('texts')} texts: the val GroOT queries plus "
         f"{len(EXTRA_QUERIES)} demo queries (the test split is not used). `tokenizer.json` "
         "alone reproduces the eval tokenizer's ids on all of them: "

@@ -141,6 +141,8 @@ Done on Fir (2026-11-07 and 2026-11-30): the README tables come from `results/be
 for the reported results". After a rerun, update both; the eval's test split is scored once
 (`scripts/tune_retrieval.py test` refuses to overwrite `results/eval.md`).
 
+Library bundle (2026-11-30): `sbatch slurm/library.sbatch` builds `$SCRATCH/vidquery/library/vidquery-library.tar.zst` (never committed) and `results/library.md`; `STAGES="manifest pack"` re-runs only the cheap stages. It reads the eval index read-only and ingests the Commons videos into `library/work/`.
+
 ## Geolocation (`vidquery locate`)
 
 - Coarse by design: every reported position goes through `geo.geometry.coarsen` (decimals match
