@@ -31,3 +31,6 @@ results/*.json
 !docs/*.gif
 logs/
 slurm-*.out
+
+# Curated demo library bundle (uploaded to GCS by infra/bootstrap.sh; never committed)
+data/library/

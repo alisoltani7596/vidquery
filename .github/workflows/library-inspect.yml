@@ -1,0 +1,31 @@
+name: Library inspect
+
+# Describes the curated library bundle in the private GCS bucket (tree, sizes, Parquet
+# schemas, ONNX signatures, manifests) in the job log. Read-only. Run it after
+# infra/bootstrap.sh has uploaded data/library.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SA }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install pyarrow onnx google-cloud-storage
+      - name: Describe the bundle
+        run: |
+          python scripts/inspect_library.py "gs://${{ vars.LIBRARY_BUCKET }}/library" \
+            --dest "$RUNNER_TEMP/library" | tee "$RUNNER_TEMP/library.md"
+          cat "$RUNNER_TEMP/library.md" >> "$GITHUB_STEP_SUMMARY"
