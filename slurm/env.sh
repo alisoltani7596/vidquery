@@ -96,6 +96,8 @@ _vq_binds() {
     [[ -d /scratch ]] && binds="$binds,/scratch"
     [[ -d /project ]] && binds="$binds,/project"
     [[ -n "${SLURM_TMPDIR:-}" ]] && binds="$binds,$SLURM_TMPDIR"
+    # Opt-in extra binds, e.g. VQ_EXTRA_BINDS=/cvmfs so host ffmpeg/zstd run in the container.
+    [[ -n "${VQ_EXTRA_BINDS:-}" ]] && binds="$binds,$VQ_EXTRA_BINDS"
     # The venv: a writable directory while setup_env.sh builds it (VQ_VENV_DIR), else the
     # read-only image (gzip SquashFS; Fir's Apptainer can't read zstd images).
     if [[ -n "${VQ_VENV_DIR:-}" ]]; then

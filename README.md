@@ -503,6 +503,7 @@ sbatch slurm/eval.sbatch                # ad-hoc eval with/without verifier (sta
 sbatch slurm/vllm.sbatch                # or: standalone vLLM server for other jobs
 sbatch slurm/geo_eval.sbatch            # geolocation: OSV-5M val/test + MOT17 maps
 sbatch slurm/geo_demo.sbatch            # geolocation on the Commons demo videos
+sbatch slurm/library.sbatch             # CPU-only library bundle for the demo (results/library.md)
 ```
 
 The TensorRT container is pinned to `nvcr.io/nvidia/tensorrt:26.03-py3` (TensorRT 10.16, CUDA

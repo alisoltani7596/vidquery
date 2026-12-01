@@ -58,6 +58,13 @@ class VectorIndex:
         for r in records:
             self.records[r.id] = r
 
+    def vectors(self, ids: Sequence[int]) -> np.ndarray:
+        """Stored vectors for record ``ids`` (float32, ``[len(ids), dim]``)."""
+        out = np.empty((len(ids), self.dim), dtype=np.float32)
+        for row, rid in enumerate(ids):
+            out[row] = self._indexes[self.records[rid].kind].reconstruct(int(rid))
+        return out
+
     def allocate_ids(self, n: int) -> list[int]:
         start = self._next_id
         self._next_id += n

@@ -41,7 +41,7 @@ jobs:
       - name: Install (CPU torch)
         run: |
           pip install torch --index-url "$TORCH_INDEX"
-          pip install -e ".[cpu,dev]"
+          pip install -e ".[cpu,dev,library]"
       - run: mypy
 
   test:
@@ -57,7 +57,7 @@ jobs:
       - name: Install (CPU torch)
         run: |
           pip install torch --index-url "$TORCH_INDEX"
-          pip install -e ".[cpu,dev]"
+          pip install -e ".[cpu,dev,library]"
       - name: CPU tests (GPU-marked tests are skipped)
         run: pytest -m "not gpu" -ra --durations=10
       - name: Weight-free end-to-end smoke test

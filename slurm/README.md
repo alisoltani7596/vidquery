@@ -18,6 +18,7 @@ it).
 | `data/osv5m/` | OSV-5M `test.csv`, test image zips (never extracted), val/test manifests, cached GeoCLIP predictions |
 | `artifacts/onnx`, `artifacts/trt` | exported ONNX models and TensorRT engines |
 | `index/mot17/` | FAISS index + metadata |
+| `library/` | the demo bundle (`vidquery-library/`, its `.tar.zst`) and `work/` (Commons index, stage stats) |
 | `results/` | parity, benchmark, eval and geolocation JSON/markdown, `geo-params.yaml`, `geo-maps/*.html` |
 | `logs/` | Slurm and vLLM logs |
 
@@ -73,6 +74,7 @@ gets killed, resubmit: pulls resume from the layer cache.
 | `geo_screenshots.sbatch` | PNG screenshots of the demo map pages with headless Chromium (Playwright container, one SIF; playwright wheel installed per job into `$SLURM_TMPDIR`) | `PW_TAG=v1.49.1-noble`, `PAGES_DIR=`, `OUT=` |
 | `retrieval_eval.sbatch` | Step 4: vLLM checks + measured memory (2B fallback, 4B), tune on val, test once | `STEPS="check tune test"`, `VERIFIER=off`, `QUERIES=`, `FALLBACK=` |
 | `demo.sbatch` | README demo GIFs: `vidquery demo` with the val-frozen retrieval + verifier settings over the 7 labelled MOT17 videos (starts vLLM in-job) | `DEMOS=$'name|query\n...'`, `OUT=` |
+| `library.sbatch` | CPU-only library bundle for the public demo (`scripts/build_library.py`): Commons videos ingested into a separate index, `embeddings.parquet`, FP32 ONNX text encoder with CPU parity/latency, 480p mp4s, thumbnail tars, VLM captions (vLLM in-job), geo JSONs, manifest, `library/vidquery-library.tar.zst`; report in `results/library.md`. Binds `/cvmfs` (`VQ_EXTRA_BINDS`) for ffmpeg/zstd | `STAGES="ingest embeddings captions text-encoder thumbs videos geo manifest pack"`, `LIB=` |
 
 Every job sources `slurm/env.sh`, which defines `vq_exec` (run in the TensorRT container with
 the venv) and `vq_vllm_exec`. For interactive work:
