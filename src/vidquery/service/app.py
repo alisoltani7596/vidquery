@@ -2,10 +2,11 @@
 
     VQ_LIBRARY_URI=data/library uvicorn vidquery.service.app:app --port 8080
 
-Endpoints: ``GET /`` (the demo page), ``GET /search``, ``GET /locate/{video_id}`` (+ ``/map``), ``GET /videos``,
-``GET /health``, ``GET /metrics``; ``/media/...`` only when no public media bucket is
-configured (local runs); ``POST /agent`` (JSON) and ``POST /agent/stream`` (server-sent
-events with progress, including a "GPU warming up" state) when an llm is configured.
+Endpoints: ``GET /`` (the demo page), ``GET /search``, ``GET /locate/{video_id}``
+(+ ``/map``), ``GET /videos``, ``GET /health``, ``GET /metrics``; ``/media/...`` only when no
+public media bucket is configured (local runs); ``POST /agent`` (JSON) and
+``POST /agent/stream`` (server-sent events with progress, including a "GPU warming up" state)
+when an llm is configured.
 """
 
 from __future__ import annotations
