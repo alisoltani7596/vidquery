@@ -1,0 +1,59 @@
+name: Ops checks
+
+# Measurements against the live deployment, printed to the log and the job summary:
+#   coldstart  three forced cold starts of the api (new revision each time)
+#   loadtest   4 minutes of warm /search traffic with Locust, under the per-IP limit
+#   agenteval  the 20-question agent eval (spends GPU time in gpu mode)
+on:
+  workflow_dispatch:
+    inputs:
+      checks:
+        description: "Space-separated: coldstart loadtest agenteval"
+        default: "coldstart loadtest"
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      REGION: ${{ vars.GCP_REGION }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SA }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install
+        run: |
+          pip install --no-deps . && pip install httpx pydantic "locust>=2.30"
+          echo "URL=$(gcloud run services describe vidquery-api --region "$REGION" --format='value(status.url)')" >> "$GITHUB_ENV"
+      - name: Cold start
+        if: contains(inputs.checks, 'coldstart')
+        run: python scripts/coldstart.py --region "$REGION" --runs 3 | tee coldstart.jsonl
+      - name: Warm load test
+        if: contains(inputs.checks, 'loadtest')
+        run: |
+          curl -fsS "$URL/health" > /dev/null
+          locust -f scripts/loadtest/locustfile.py --host "$URL" --headless -u 1 -r 1 -t 4m \
+            --csv loadtest --only-summary
+          python - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import csv
+          for row in csv.DictReader(open("loadtest_stats.csv")):
+              if row["Name"] == "/search":
+                  print(f"/search warm: n={row['Request Count']} failures={row['Failure Count']} "
+                        f"p50={row['50%']} ms p95={row['95%']} ms p99={row['99%']} ms "
+                        f"max={row['Max Response Time']} ms rps={float(row['Requests/s']):.2f}")
+          PY
+      - name: Agent eval (real model)
+        if: contains(inputs.checks, 'agenteval')
+        run: |
+          python scripts/agent_eval.py --url "$URL" --md agent-eval.md --json agent-eval.json
+          cat agent-eval.md >> "$GITHUB_STEP_SUMMARY"
