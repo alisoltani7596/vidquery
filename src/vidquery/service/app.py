@@ -2,7 +2,7 @@
 
     VQ_LIBRARY_URI=data/library uvicorn vidquery.service.app:app --port 8080
 
-Endpoints: ``GET /search``, ``GET /locate/{video_id}`` (+ ``/map``), ``GET /videos``,
+Endpoints: ``GET /`` (the demo page), ``GET /search``, ``GET /locate/{video_id}`` (+ ``/map``), ``GET /videos``,
 ``GET /health``, ``GET /metrics``; ``/media/...`` only when no public media bucket is
 configured (local runs); ``POST /agent`` (JSON) and ``POST /agent/stream`` (server-sent
 events with progress, including a "GPU warming up" state) when an llm is configured.
@@ -185,6 +185,8 @@ def create_app(
         if response.status_code == 429:
             metrics.rate_limited.labels(route).inc()
         response.headers["x-request-id"] = rid
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
         if route not in ("/health", "/metrics"):
             log.info(
                 f"{request.method} {route} {code} {latency * 1000:.0f} ms",
@@ -219,6 +221,13 @@ def create_app(
                 f"rate limit: try again in {wait:.0f} s",
                 headers={"Retry-After": str(max(1, int(wait + 0.5)))},
             )
+
+    @app.get("/", response_class=HTMLResponse)
+    def index() -> HTMLResponse:
+        from importlib import resources
+
+        page = resources.files("vidquery.service").joinpath("static/index.html").read_text()
+        return HTMLResponse(page, headers={"Cache-Control": "public, max-age=300"})
 
     @app.get("/health")
     def health() -> dict[str, Any]:

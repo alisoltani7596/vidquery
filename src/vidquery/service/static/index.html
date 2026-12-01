@@ -1,0 +1,376 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>vidquery demo</title>
+<meta name="description" content="Search people in a small public video library by description, ask an agent, and see coarse geolocation.">
+<style>
+  :root {
+    --bg: #f7f7f5; --panel: #ffffff; --fg: #1d2125; --muted: #5d6670; --line: #dfe2e6;
+    --accent: #2457c5; --accent-fg: #ffffff; --warn: #9a5b00; --warn-bg: #fff4e0;
+    --ok: #1d7a46; --chip: #eef2fb; --shadow: 0 1px 3px rgba(0,0,0,.08);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #121417; --panel: #1b1e22; --fg: #e6e8eb; --muted: #9aa3ad; --line: #2c3137;
+      --accent: #7aa2ff; --accent-fg: #0d1220; --warn: #ffc56b; --warn-bg: #3a2c12;
+      --ok: #5fd197; --chip: #232a38; --shadow: none;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+         font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: var(--accent); }
+  header, main, footer { max-width: 1200px; margin: 0 auto; padding: 0 16px; }
+  header { padding-top: 20px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  h2 { font-size: 16px; margin: 0 0 10px; }
+  .muted { color: var(--muted); font-size: 13px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+           padding: 14px; box-shadow: var(--shadow); }
+  .layout { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 16px; margin-top: 16px; }
+  @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
+  form.row { display: flex; gap: 8px; flex-wrap: wrap; }
+  input[type=text], select, textarea { font: inherit; color: var(--fg); background: var(--bg);
+           border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+  input[type=text] { flex: 1 1 240px; min-width: 0; }
+  button { font: inherit; border: 0; border-radius: 8px; padding: 8px 14px; cursor: pointer;
+           background: var(--accent); color: var(--accent-fg); }
+  button.secondary { background: var(--chip); color: var(--fg); }
+  button:disabled { opacity: .55; cursor: default; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px;
+          margin-top: 12px; }
+  .card { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--panel); }
+  .card button.thumb { padding: 0; border-radius: 0; background: #000; display: block; width: 100%;
+          position: relative; aspect-ratio: 16 / 9; }
+  .card img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .box { position: absolute; border: 2px solid #ffd400; box-shadow: 0 0 0 1px rgba(0,0,0,.6);
+         pointer-events: none; }
+  .card .meta { padding: 8px 10px; }
+  .card .title { font-weight: 600; font-size: 14px; }
+  .card .cap { font-size: 13px; color: var(--muted); margin-top: 4px; }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+  .chip { background: var(--chip); border-radius: 999px; padding: 2px 9px; font-size: 12px;
+          color: var(--fg); border: 0; }
+  button.chip { cursor: pointer; }
+  .player { margin-top: 14px; display: none; }
+  .player.open { display: block; }
+  .stage { position: relative; background: #000; border-radius: 8px; overflow: hidden; }
+  .stage video { width: 100%; display: block; max-height: 60vh; }
+  .stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  .chat { display: flex; flex-direction: column; height: 560px; }
+  .log { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 4px 2px; }
+  .msg { padding: 8px 10px; border-radius: 8px; max-width: 95%; white-space: pre-wrap; word-wrap: break-word; }
+  .msg.user { align-self: flex-end; background: var(--accent); color: var(--accent-fg); }
+  .msg.bot { align-self: flex-start; background: var(--chip); }
+  .msg.tool { align-self: flex-start; font-size: 12px; color: var(--muted); background: none; padding: 0 4px; }
+  .status { font-size: 13px; padding: 8px 10px; border-radius: 8px; background: var(--warn-bg);
+            color: var(--warn); display: none; }
+  .status.show { display: block; }
+  .chat form { display: flex; gap: 8px; margin-top: 8px; }
+  .chat textarea { flex: 1; resize: none; height: 44px; }
+  .geo { margin-top: 16px; }
+  .geo iframe { width: 100%; height: 380px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+  footer { margin: 24px auto 32px; font-size: 13px; color: var(--muted); }
+  footer ul { padding-left: 18px; }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .empty { color: var(--muted); padding: 12px 0; }
+  .err { color: #c62828; }
+</style>
+</head>
+<body>
+<header>
+  <h1>vidquery</h1>
+  <div class="muted">Search for people in a small, fixed library of public street videos by
+    describing them, ask an agent that uses the same search as tools, and see where each video
+    was probably filmed (as a coarse area).
+    <a href="https://github.com/alisoltani7596/vidquery">Source and architecture</a>.</div>
+</header>
+
+<main>
+  <div class="layout">
+    <section class="panel" aria-labelledby="search-h">
+      <h2 id="search-h">Search</h2>
+      <form class="row" id="search-form">
+        <label class="sr-only" for="q">Describe a person</label>
+        <input type="text" id="q" maxlength="300" placeholder="e.g. a woman carrying a red bag" autocomplete="off" required>
+        <label class="sr-only" for="video-filter">Video</label>
+        <select id="video-filter"><option value="">All videos</option></select>
+        <button type="submit" id="search-btn">Search</button>
+      </form>
+      <div class="muted" id="search-info"></div>
+      <div class="grid" id="results"></div>
+
+      <div class="player" id="player" aria-live="polite">
+        <div class="stage">
+          <video id="video" controls muted playsinline preload="metadata"></video>
+          <canvas id="overlay"></canvas>
+        </div>
+        <div class="muted" id="player-info"></div>
+      </div>
+
+      <div class="geo">
+        <h2>Where was it filmed?</h2>
+        <form class="row" id="geo-form">
+          <label class="sr-only" for="geo-video">Video</label>
+          <select id="geo-video"></select>
+          <button type="submit" class="secondary">Show map</button>
+        </form>
+        <div class="muted" id="geo-info"></div>
+        <iframe id="geo-map" title="Coarse geolocation map" loading="lazy"></iframe>
+      </div>
+    </section>
+
+    <section class="panel chat" aria-labelledby="chat-h">
+      <h2 id="chat-h">Ask the agent</h2>
+      <div class="muted" id="agent-info">Loading…</div>
+      <div class="status" id="status" role="status"></div>
+      <div class="log" id="log" aria-live="polite"></div>
+      <form id="chat-form">
+        <label class="sr-only" for="question">Question</label>
+        <textarea id="question" maxlength="500" placeholder="e.g. When does someone carry a red bag in MOT17-05?" required></textarea>
+        <button type="submit" id="ask-btn">Ask</button>
+      </form>
+    </section>
+  </div>
+</main>
+
+<footer>
+  <div><strong>Footage and models.</strong> All videos keep their own licences; derived thumbnails,
+    captions and clips are shared under the same terms. MOT17 content is CC BY-NC-SA 3.0
+    (non-commercial); this is a non-commercial demo.</div>
+  <ul id="credits"></ul>
+  <div>Models: SigLIP 2 (search embeddings), YOLO26 (person boxes), Qwen3.5 (captions, agent,
+    verification), GeoCLIP (geolocation). Map tiles © OpenStreetMap contributors.
+    Captions are machine-written and can be wrong.</div>
+  <div><strong>Responsible use.</strong> The agent describes appearance and actions only and
+    will not identify people. Geolocation shows a coarse confidence area, never a precise pin,
+    and is meant for public scenes, not for locating individuals.</div>
+</footer>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  let videos = [];
+  let current = null; // segment shown in the player
+
+  function el(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined && text !== null) e.textContent = text;
+    return e;
+  }
+  const fmt = (t) => Number(t).toFixed(1) + " s";
+
+  async function getJSON(url, opts) {
+    const r = await fetch(url, opts);
+    if (!r.ok) {
+      let detail = r.status + " " + r.statusText;
+      try { const j = await r.json(); if (j.detail) detail = typeof j.detail === "string" ? j.detail : JSON.stringify(j.detail); } catch (_) {}
+      throw new Error(detail);
+    }
+    return r.json();
+  }
+
+  // ------------------------------------------------------------------ videos + credits
+  async function loadVideos() {
+    videos = await getJSON("/videos");
+    const filter = $("video-filter"), geo = $("geo-video"), credits = $("credits");
+    for (const v of videos) {
+      filter.append(new Option(v.title + " (" + v.video_id + ")", v.video_id));
+      if (v.has_geo) geo.append(new Option(v.title + " (" + v.video_id + ")", v.video_id));
+      const li = el("li");
+      li.append(el("span", null, v.video_id + ": " + v.credit + " — "));
+      const a = el("a", null, v.license); a.href = v.license_url; a.rel = "license noopener"; a.target = "_blank";
+      li.append(a);
+      if (v.page) { li.append(" · "); const s = el("a", null, "source"); s.href = v.page; s.target = "_blank"; s.rel = "noopener"; li.append(s); }
+      if (v.changes) li.append(el("span", null, " · " + v.changes));
+      credits.append(li);
+    }
+  }
+
+  // ------------------------------------------------------------------------ search
+  // The thumbnail is letterboxed (object-fit: contain), so boxes are placed over the image's
+  // actual area, recomputed whenever the card resizes.
+  function placeBox(container, img, div, box) {
+    const W = container.clientWidth, H = container.clientHeight;
+    if (!img.naturalWidth || !W || !H) return;
+    const ar = img.naturalWidth / img.naturalHeight;
+    let w = W, h = W / ar; if (h > H) { h = H; w = H * ar; }
+    const ox = (W - w) / 2, oy = (H - h) / 2;
+    div.style.left = (ox + box[0] * w) + "px"; div.style.top = (oy + box[1] * h) + "px";
+    div.style.width = ((box[2] - box[0]) * w) + "px"; div.style.height = ((box[3] - box[1]) * h) + "px";
+  }
+  const boxObserver = new ResizeObserver((entries) => {
+    for (const e of entries) if (e.target._place) e.target._place();
+  });
+
+  function card(seg) {
+    const c = el("article", "card");
+    const b = el("button", "thumb");
+    b.type = "button";
+    b.setAttribute("aria-label", "Play " + seg.video_id + " from " + fmt(seg.start));
+    const img = el("img"); img.src = seg.thumbnail_url; img.alt = seg.caption || ("Frame of " + seg.video_id); img.loading = "lazy";
+    b.append(img);
+    if (seg.best_box) {
+      const d = el("div", "box"); b.append(d);
+      b._place = () => placeBox(b, img, d, seg.best_box);
+      img.addEventListener("load", b._place);
+      boxObserver.observe(b);
+    }
+    b.addEventListener("click", () => play(seg));
+    c.append(b);
+    const m = el("div", "meta");
+    m.append(el("div", "title", seg.title));
+    const chips = el("div", "chips");
+    chips.append(el("span", "chip", fmt(seg.start) + " – " + fmt(seg.end)));
+    chips.append(el("span", "chip", "score " + seg.score.toFixed(3)));
+    chips.append(el("span", "chip", seg.license));
+    m.append(chips);
+    if (seg.caption) m.append(el("div", "cap", seg.caption));
+    c.append(m);
+    return c;
+  }
+
+  $("search-form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const q = $("q").value.trim(); if (!q) return;
+    const params = new URLSearchParams({ q, k: "12" });
+    if ($("video-filter").value) params.set("video_id", $("video-filter").value);
+    $("search-btn").disabled = true; $("search-info").textContent = "Searching…";
+    const results = $("results"); results.replaceChildren();
+    try {
+      const t0 = performance.now();
+      const res = await getJSON("/search?" + params);
+      const ms = Math.round(performance.now() - t0);
+      $("search-info").textContent = res.segments.length + " segments in " + ms + " ms (" + res.store + ")";
+      if (!res.segments.length) results.append(el("div", "empty", "No matches."));
+      for (const s of res.segments) results.append(card(s));
+    } catch (e) {
+      $("search-info").replaceChildren(el("span", "err", "Search failed: " + e.message));
+    } finally { $("search-btn").disabled = false; }
+  });
+
+  // ------------------------------------------------------------------------ player
+  const video = $("video"), canvas = $("overlay");
+  function play(seg) {
+    current = seg;
+    $("player").classList.add("open");
+    video.src = seg.clip_url;
+    $("player-info").textContent = seg.title + " · " + fmt(seg.start) + " – " + fmt(seg.end) +
+      (seg.caption ? " · " + seg.caption : "");
+    video.play().catch(() => {});
+    $("player").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+  function drawBoxes() {
+    const ctx = canvas.getContext("2d");
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+    ctx.clearRect(0, 0, w, h);
+    if (!current || !current.boxes || !current.boxes.length || !video.videoWidth) return;
+    // Letterboxing: the video keeps its aspect ratio inside the element.
+    const ar = video.videoWidth / video.videoHeight;
+    let vw = w, vh = w / ar; if (vh > h) { vh = h; vw = h * ar; }
+    const ox = (w - vw) / 2, oy = (h - vh) / 2;
+    const t = video.currentTime;
+    const near = current.boxes.filter((b) => Math.abs(b.t - t) <= 0.6);
+    ctx.lineWidth = 2; ctx.strokeStyle = "#ffd400";
+    for (const b of near) {
+      const [x1, y1, x2, y2] = b.box;
+      ctx.strokeRect(ox + x1 * vw, oy + y1 * vh, (x2 - x1) * vw, (y2 - y1) * vh);
+    }
+  }
+  video.addEventListener("timeupdate", drawBoxes);
+  video.addEventListener("seeked", drawBoxes);
+  window.addEventListener("resize", drawBoxes);
+
+  function playCitation(c) {
+    play({ video_id: c.video_id, title: (videos.find((v) => v.video_id === c.video_id) || {}).title || c.video_id,
+           start: c.start, end: c.end, clip_url: c.clip_url, boxes: [] });
+  }
+
+  // --------------------------------------------------------------------------- geo
+  $("geo-form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const vid = $("geo-video").value; if (!vid) return;
+    $("geo-map").src = "/locate/" + encodeURIComponent(vid) + "/map";
+    try {
+      const g = await getJSON("/locate/" + encodeURIComponent(vid));
+      const e = g.result && g.result.estimate;
+      let text = e ? ("Estimate: " + e.lat + ", " + e.lon + " ± " + e.radius_km + " km") : "No estimate.";
+      if (g.ground_truth && g.error_km !== undefined) text += " · documented location " + g.ground_truth.location + " is " + g.error_km + " km away";
+      $("geo-info").textContent = text;
+    } catch (e) { $("geo-info").replaceChildren(el("span", "err", e.message)); }
+  });
+
+  // -------------------------------------------------------------------------- agent
+  const log = $("log");
+  function addMsg(cls, text) { const m = el("div", "msg " + cls, text); log.append(m); log.scrollTop = log.scrollHeight; return m; }
+  function setStatus(text) { const s = $("status"); s.textContent = text || ""; s.classList.toggle("show", !!text); }
+
+  async function loadAgentStatus() {
+    try {
+      const s = await getJSON("/agent/status");
+      if (!s.configured) { $("agent-info").textContent = "The agent is not configured on this deployment."; $("ask-btn").disabled = true; return; }
+      $("agent-info").textContent = "Model: " + s.model + " · up to " + s.max_steps + " tool steps · " +
+        s.daily_cap + " questions per day for everyone" + (s.probably_cold ? " · the model is scaled to zero, so the first answer takes longer" : "");
+    } catch (e) { $("agent-info").textContent = "Agent status unavailable."; }
+  }
+
+  function renderAnswer(msgEl, result) {
+    msgEl.textContent = result.answer;
+    if (result.citations && result.citations.length) {
+      const chips = el("div", "chips");
+      for (const c of result.citations) {
+        const b = el("button", "chip", c.video_id + " " + fmt(c.start) + "–" + fmt(c.end) + (c.grounded ? "" : " (unverified)"));
+        b.type = "button";
+        if (c.clip_url) b.addEventListener("click", () => playCitation(c)); else b.disabled = true;
+        chips.append(b);
+      }
+      msgEl.append(chips);
+    }
+    const meta = result.steps.length + " step(s) · " + Math.round(result.total_ms / 100) / 10 + " s" + (result.cold_start ? " · included a cold start" : "");
+    msgEl.append(el("div", "muted", meta));
+  }
+
+  $("chat-form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const question = $("question").value.trim(); if (!question) return;
+    $("question").value = ""; $("ask-btn").disabled = true;
+    addMsg("user", question);
+    const answer = addMsg("bot", "…");
+    try {
+      const r = await fetch("/agent/stream", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ question }) });
+      if (!r.ok) { let d = r.statusText; try { d = (await r.json()).detail; } catch (_) {} throw new Error(d); }
+      const reader = r.body.getReader(); const dec = new TextDecoder(); let buf = "";
+      for (;;) {
+        const { value, done } = await reader.read(); if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let i;
+        while ((i = buf.indexOf("\n\n")) >= 0) {
+          const chunk = buf.slice(0, i); buf = buf.slice(i + 2);
+          const line = chunk.split("\n").find((l) => l.startsWith("data: ")); if (!line) continue;
+          const evt = JSON.parse(line.slice(6));
+          if (evt.type === "status" && evt.state === "warming") setStatus("GPU warming up — the model scales to zero when idle, so this first answer can take a minute or two.");
+          else if (evt.type === "status" && evt.state === "warm") setStatus("");
+          else if (evt.type === "step") answer.textContent = "Thinking (step " + evt.step + ")…";
+          else if (evt.type === "tool") log.insertBefore(el("div", "msg tool", "→ " + evt.name + " " + JSON.stringify(evt.arguments)), answer);
+          else if (evt.type === "refused") setStatus("");
+          else if (evt.type === "answer") { setStatus(""); renderAnswer(answer, evt.result); }
+          else if (evt.type === "error") throw new Error(evt.detail);
+        }
+      }
+    } catch (e) {
+      setStatus(""); answer.replaceChildren(el("span", "err", "Error: " + e.message));
+    } finally { $("ask-btn").disabled = false; log.scrollTop = log.scrollHeight; loadAgentStatus(); }
+  });
+  $("question").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("chat-form").requestSubmit(); } });
+
+  loadVideos().then(() => { if ($("geo-video").value) $("geo-form").requestSubmit(); }).catch((e) => { $("search-info").replaceChildren(el("span", "err", "Could not load the library: " + e.message)); });
+  loadAgentStatus();
+})();
+</script>
+</body>
+</html>

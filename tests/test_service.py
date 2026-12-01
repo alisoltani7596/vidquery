@@ -168,3 +168,10 @@ def test_publish_library(bundle: Path, tmp_path: Path) -> None:
     thumbs = sorted((tmp_path / "out" / "media" / "thumbs" / "vid-b").glob("*.jpg"))
     assert len(thumbs) == 16 and thumbs[0].name == "000000.jpg"
     assert not list((tmp_path / "out" / "media").rglob("*.parquet"))  # media tree is media only
+
+
+def test_index_page(client: TestClient) -> None:
+    r = client.get("/")
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/html")
+    assert "/agent/stream" in r.text and "GPU warming up" in r.text and "Responsible use" in r.text
+    assert r.headers["x-content-type-options"] == "nosniff"

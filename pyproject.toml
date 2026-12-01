@@ -68,7 +68,7 @@ vidquery = "vidquery.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-vidquery = ["py.typed"]
+vidquery = ["py.typed", "service/static/*"]
 
 [tool.ruff]
 line-length = 100
