@@ -1,0 +1,71 @@
+name: Text encoder study
+
+# Builds FP32 / dynamic INT8 / INT8 MatMul-only / FP16 variants of the library's SigLIP 2 text
+# encoder, measures size, peak RSS, load time and latency on this 4-vCPU runner, and compares
+# top-10 hits with FP32 on the VAL queries only. The smallest variant with >= 95% top-10 overlap
+# is published to gs://$LIBRARY_BUCKET/models/text-encoder/<variant>/ for the api to load at
+# startup. Results are printed to the log and the job summary.
+on:
+  workflow_dispatch:
+    inputs:
+      threshold:
+        description: Minimum mean top-10 overlap with FP32
+        default: "0.95"
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  study:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      W: ${{ runner.temp }}/te
+      LIB: ${{ vars.LIBRARY_BUCKET }}
+    steps:
+      - name: Free disk space (the variants need ~10 GB)
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      - uses: actions/checkout@v4
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SA }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install onnx onnxruntime onnxconverter-common tokenizers numpy polars
+      - name: Fetch the text encoder and embeddings
+        run: |
+          src=$(gcloud storage ls "gs://$LIB/library/**embeddings.parquet" | head -1)
+          root="${src%/embeddings.parquet}"
+          echo "bundle root: $root"
+          mkdir -p "$W/library"
+          gcloud storage cp --recursive "$root/text_encoder" "$W/library/"
+          gcloud storage cp "$root/embeddings.parquet" "$W/library/"
+          du -sh "$W/library"/*
+      - name: Build the variants
+        run: |
+          python scripts/text_encoder_variants.py build \
+            --text-dir "$W/library/text_encoder" --out "$W/variants"
+      - name: Compare on the val queries
+        run: |
+          python scripts/text_encoder_variants.py compare --variants "$W/variants" \
+            --embeddings "$W/library/embeddings.parquet" \
+            --queries data/mot17_groot_queries.jsonl --split val \
+            --threshold "${{ inputs.threshold }}" --threads 1 2 4 \
+            --md "$W/text-encoder.md" --json "$W/text-encoder.json"
+          cat "$W/text-encoder.md" >> "$GITHUB_STEP_SUMMARY"
+          echo '--- JSON ---'
+          cat "$W/text-encoder.json"
+      - name: Publish the winner to GCS
+        run: |
+          winner=$(python -c "import json,sys; print(json.load(open(sys.argv[1]))['winner'])" \
+            "$W/text-encoder.json")
+          gcloud storage rsync --recursive --delete-unmatched-destination-objects \
+            "$W/variants/$winner" "gs://$LIB/models/text-encoder/$winner"
+          gcloud storage cp "$W/text-encoder.json" "gs://$LIB/models/text-encoder/study.json"
+          echo "Published $winner to gs://$LIB/models/text-encoder/$winner" | tee -a "$GITHUB_STEP_SUMMARY"
