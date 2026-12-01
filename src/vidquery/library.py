@@ -652,16 +652,32 @@ def file_entries(root: Path, skip: Iterable[str] = ("manifest.json",)) -> list[d
     return out
 
 
-def hf_model_info(name: str, hf_home: Path) -> dict[str, Any]:
-    """Revision and licence (model card front matter) of a cached Hugging Face model."""
-    repo = hf_home / "hub" / f"models--{name.replace('/', '--')}"
+def model_slug(name: str) -> str:
+    return name.replace("/", "--")
+
+
+def hf_model_info(name: str, hf_home: Path, cards_dir: Path | None = None) -> dict[str, Any]:
+    """Revision and licence (model card front matter) of a cached Hugging Face model. The card
+    is read from the HF cache, else from ``cards_dir/<org>--<name>.md`` (fetched by the job)."""
+    repo = hf_home / "hub" / f"models--{model_slug(name)}"
     rev = (repo / "refs" / "main").read_text().strip()
-    lic = None
-    card = repo / "snapshots" / rev / "README.md"
-    if card.exists():
-        m = re.search(r"^license:\s*(\S+)", card.read_text(errors="replace"), re.MULTILINE)
-        lic = m.group(1) if m else None
-    return {"name": name, "revision": rev, "license": lic, "card": f"https://huggingface.co/{name}"}
+    lic = source = None
+    cards = [repo / "snapshots" / rev / "README.md"]
+    if cards_dir is not None:
+        cards.append(cards_dir / f"{model_slug(name)}.md")
+    for card in cards:
+        if card.exists():
+            m = re.search(r"^license:\s*(\S+)", card.read_text(errors="replace"), re.MULTILINE)
+            if m:
+                lic, source = m.group(1), card.name
+                break
+    return {
+        "name": name,
+        "revision": rev,
+        "license": lic,
+        "license_from": "model card front matter" if source else None,
+        "card": f"https://huggingface.co/{name}",
+    }
 
 
 def human_bytes(n: float) -> str:

@@ -311,7 +311,7 @@ class Build:
                 "tokenizer": tok_info,
                 "token_ids_equal_eval_tokenizer": ids_equal,
                 "texts": len(texts),
-                "opset": {o.domain or "ai.onnx": o.version for o in model.opset_import},
+                "opset": next(o.version for o in model.opset_import if o.domain in ("", "ai.onnx")),
                 "input": {
                     "name": model.graph.input[0].name,
                     "dtype": "int64",
@@ -409,6 +409,7 @@ class Build:
     def _manifest(self) -> dict[str, Any]:
         s = self.settings
         hf_home = Path(os.environ.get("HF_HOME", Path.home() / ".cache" / "huggingface"))
+        cards = self.work / "model-cards"
         meta = self.videos_meta()
         emb = self.stats.read("embeddings") or {}
         vids_stats = (self.stats.read("videos") or {}).get("videos", {})
@@ -461,7 +462,7 @@ class Build:
             yolo_license = umeta.get("License-Expression") or umeta.get("License")
         except importlib.metadata.PackageNotFoundError:
             yolo_license = None
-        siglip = lib.hf_model_info(s.encoder.model, hf_home)
+        siglip = lib.hf_model_info(s.encoder.model, hf_home, cards)
         image_backend = f"{s.encoder.backend} {s.encoder.precision}"
         return {
             "name": lib.BUNDLE_NAME,
@@ -477,6 +478,7 @@ class Build:
             },
             "embeddings": {
                 "file": "embeddings.parquet",
+                "dim": emb.get("dim"),
                 "columns": {
                     "id": "int64, row number",
                     "video_id": "string",
@@ -534,7 +536,7 @@ class Build:
             "captions": {
                 "file": "captions.jsonl",
                 "columns": "video_id, frame_index, t, caption, truncated (hit max_tokens), error",
-                "model": lib.hf_model_info(caps.get("model", self.args.vlm_model), hf_home),
+                "model": lib.hf_model_info(caps.get("model", self.args.vlm_model), hf_home, cards),
                 **{k: caps.get(k) for k in ("prompt", "max_tokens", "image_max_side", "total")},
                 "note": "Machine-written by a 4B VLM; can be wrong. Not checked by a person.",
             },
@@ -574,7 +576,7 @@ _LICENSING = (
 def _bundle_readme(m: dict[str, Any]) -> str:
     te = m["text_encoder"]
     rows = "\n".join(
-        f"| {v['video_id']} | {v['source']} | {v['duration_s']:.0f} s | "
+        f"| {v['video_id']} | [{v['source']}]({v['page']}) | {v['duration_s']:.0f} s | "
         f"[{v['license']}]({v['license_url']}) | {v['credit']} |"
         for v in m["videos"]
     )
@@ -641,7 +643,7 @@ def _report_md(m: dict[str, Any], pack: dict[str, Any] | None) -> str:
     lines = [
         "# Library bundle",
         "",
-        f"{m['created'][:10]}, job {m['slurm_job']}, vidquery {str(m['vidquery_commit'])[:7]}. "
+        f"{dt.date.today()}, job {m['slurm_job']}, vidquery {str(m['vidquery_commit'])[:7]}. "
         f"Built by `scripts/build_library.py` (`slurm/library.sbatch`); the bundle itself lives "
         "in `$SCRATCH/vidquery/library/` and is not committed.",
         "",
@@ -674,7 +676,7 @@ def _report_md(m: dict[str, Any], pack: dict[str, Any] | None) -> str:
     lines += [
         "",
         f"{m['summary']['rows']} embedding rows: {m['summary']['frames']} frames and "
-        f"{m['summary']['crops']} person crops ({m['embeddings']['check'].get('vector_dtype')}). "
+        f"{m['summary']['crops']} person crops; vectors are float32 × {m['embeddings']['dim']}. "
         "MOT17 rows are copied from the eval index (vectors identical: max abs diff "
         f"{m['embeddings']['check'].get('max_abs_diff_vs_index')}); Commons rows come from the "
         "same ingest config (TensorRT FP16 encoder and detector, 2 fps).",
@@ -722,7 +724,8 @@ def _report_md(m: dict[str, Any], pack: dict[str, Any] | None) -> str:
     lines += [
         "",
         f"Latency per query, batch 1, tokenization included ({lat.get('cpu_model')}; "
-        f"peak RSS {lat.get('peak_rss_mb')} MB):",
+        f"peak RSS {lat.get('peak_rss_mb'):,.0f} MB for a process with onnxruntime, NumPy and "
+        "OpenCV loaded):",
         "",
         "| Threads | p50 ms | p95 ms | load s |",
         "|---|---|---|---|",
