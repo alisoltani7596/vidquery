@@ -67,3 +67,9 @@ jobs:
           python scripts/agent_eval.py --url "$URL" --md agent-eval.md --json agent-eval.json \
             ${ONLY:+--only $ONLY}
           cat agent-eval.md | tee -a "$GITHUB_STEP_SUMMARY"
+          # Each answer, to read how the scorer judged it (public library content only).
+          python - <<'PY'
+          import json
+          for r in json.load(open("agent-eval.json"))["rows"]:
+              print(f"--- {r['id']}: {' '.join((r.get('answer') or '').split())[:600]}")
+          PY
