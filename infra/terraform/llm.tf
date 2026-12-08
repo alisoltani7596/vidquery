@@ -29,7 +29,7 @@ locals {
     "--host", "0.0.0.0", "--port", "8080",
     "--jinja", "--reasoning-budget", "0",
     "-c", "16384", "-np", "2", "-t", "8",
-    "--no-mmap", # read the GGUF from the FUSE mount once, sequentially
+    "--load-mode", "none", # no mmap: read the GGUF from the FUSE mount once, sequentially
   ]
 }
 
