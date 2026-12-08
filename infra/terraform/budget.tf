@@ -1,4 +1,4 @@
-# $20/month budget on this project. Credits are EXCLUDED so the budget tracks real usage even on
+# 20/month budget on this project, in the billing account's currency (see variables.tf). Credits are EXCLUDED so the budget tracks real usage even on
 # a free-trial account (with credits included, net spend stays at $0 and nothing would fire).
 # Alerts at 50/90/100% go to the email channel; every update is also published to Pub/Sub, where
 # the kill switch (killswitch.tf) scales the llm service to zero once spend reaches 100%.
@@ -19,6 +19,12 @@ resource "google_monitoring_notification_channel" "email" {
   depends_on = [google_project_service.enabled]
 }
 
+# The budget amount must be in the billing account's currency, so read it instead of assuming USD.
+data "google_billing_account" "this" {
+  billing_account = local.billing_account
+  lookup_projects = false
+}
+
 resource "google_billing_budget" "monthly" {
   billing_account = local.billing_account
   display_name    = "vidquery-demo monthly"
@@ -31,8 +37,8 @@ resource "google_billing_budget" "monthly" {
 
   amount {
     specified_amount {
-      currency_code = "USD"
-      units         = tostring(var.monthly_budget_usd)
+      currency_code = data.google_billing_account.this.currency_code
+      units         = tostring(var.monthly_budget)
     }
   }
 

@@ -13,3 +13,7 @@ output "api_service_account" {
 output "llm_service_account" {
   value = google_service_account.llm.email
 }
+
+output "billing_currency" {
+  value = data.google_billing_account.this.currency_code
+}

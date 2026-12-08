@@ -42,9 +42,13 @@ variable "library_bucket" {
   type        = string
 }
 
-variable "monthly_budget_usd" {
-  type    = number
-  default = 20
+variable "monthly_budget" {
+  description = <<-EOT
+    Monthly budget in the billing account's own currency (the Budgets API refuses any other).
+    20 is at most US$20 for USD, CAD, AUD and similar; check the billing_currency output.
+  EOT
+  type        = number
+  default     = 20
 }
 
 variable "library_uri" {
