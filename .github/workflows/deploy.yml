@@ -93,14 +93,17 @@ jobs:
         if: env.LLM_MODE == 'cpu'
         run: |
           src="ghcr.io/ggml-org/llama.cpp:${LLAMACPP_TAG:-server}"
-          docker pull "$src"
+          docker pull --platform linux/amd64 "$src"
           ref=$(docker inspect --format='{{index .RepoDigests 0}}' "$src")
           short="${ref##*sha256:}"
           tag="$REGISTRY/llama-cpp:${short:0:16}"
           docker tag "$src" "$tag"
           docker push "$tag"
-          digest=$(docker inspect --format='{{range .RepoDigests}}{{println .}}{{end}}' "$tag" \
-            | grep "^$REGISTRY" | head -1)
+          # Read the digest back from the registry. Docker reports the source's multi-platform
+          # index digest for the new name too, but only the amd64 image was pushed, under its
+          # own digest (the first deploy failed with "image not found" for the index digest).
+          d=$(gcloud artifacts docker images describe "$tag" --format='value(image_summary.digest)')
+          digest="$REGISTRY/llama-cpp@$d"
           echo "image=$digest" >> "$GITHUB_OUTPUT"
           echo "llama.cpp: $ref -> $digest" | tee -a "$GITHUB_STEP_SUMMARY"
 
