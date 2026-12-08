@@ -1,7 +1,7 @@
 name: Ops checks
 
 # Measurements against the live deployment, printed to the log and the job summary:
-#   coldstart  three forced cold starts of the api (new revision each time)
+#   coldstart  three forced cold starts of the api (instances stopped, then a first request)
 #   loadtest   4 minutes of warm /search traffic with Locust, under the per-IP limit
 #   agenteval  the 20-question agent eval (spends GPU time in gpu mode)
 on:
@@ -37,7 +37,9 @@ jobs:
           echo "URL=$(gcloud run services describe vidquery-api --region "$GCP_REGION" --format='value(status.url)')" >> "$GITHUB_ENV"
       - name: Cold start
         if: contains(inputs.checks, 'coldstart')
-        run: python scripts/coldstart.py --region "$GCP_REGION" --runs 3 | tee coldstart.jsonl
+        run: |
+          python scripts/coldstart.py --project "$GCP_PROJECT" --region "$GCP_REGION" --runs 3 | tee coldstart.jsonl
+          tail -1 coldstart.jsonl >> "$GITHUB_STEP_SUMMARY"
       - name: Warm load test
         if: contains(inputs.checks, 'loadtest')
         run: |
