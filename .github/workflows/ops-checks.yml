@@ -49,8 +49,8 @@ jobs:
           python - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
           import csv
           for row in csv.DictReader(open("loadtest_stats.csv")):
-              if row["Name"] == "/search":
-                  print(f"/search warm: n={row['Request Count']} failures={row['Failure Count']} "
+              if row["Name"].startswith("/search"):
+                  print(f"{row['Name']} warm: n={row['Request Count']} failures={row['Failure Count']} "
                         f"p50={row['50%']} ms p95={row['95%']} ms p99={row['99%']} ms "
                         f"max={row['Max Response Time']} ms rps={float(row['Requests/s']):.2f}")
           PY
