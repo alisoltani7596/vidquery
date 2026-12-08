@@ -58,9 +58,17 @@ jobs:
           workload_identity_provider: ${{ env.GCP_WIF_PROVIDER }}
           service_account: ${{ env.GCP_DEPLOY_SA }}
       - uses: google-github-actions/setup-gcloud@v2
-      - run: gcloud auth configure-docker "$GCP_REGION-docker.pkg.dev" --quiet
+      # Terraform creates the registry, so the first deploy of a project is foundation-only
+      # (ENABLE_API=false, LLM_MODE=off): nothing is built and the apply creates the registry.
+      - name: Check the registry exists
+        if: env.ENABLE_API == 'true' || env.LLM_MODE == 'cpu'
+        run: |
+          gcloud artifacts repositories describe vidquery --location "$GCP_REGION" --format='value(name)' \
+            || { echo "::error::Artifact Registry repo missing: deploy once with ENABLE_API=false and LLM_MODE=off first"; exit 1; }
+          gcloud auth configure-docker "$GCP_REGION-docker.pkg.dev" --quiet
       - name: Build and push the api image
         id: push
+        if: env.ENABLE_API == 'true'
         run: |
           sha=$(git rev-parse --short=12 HEAD)
           docker build -f docker/Dockerfile.api -t "$REGISTRY/api:$sha" .
