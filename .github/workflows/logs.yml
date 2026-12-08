@@ -1,0 +1,45 @@
+name: Service logs
+
+# Prints a Cloud Run service's recent platform events (instance starts, memory-limit kills,
+# probe failures) and error-level application lines. This repository's Action logs are public,
+# so request logs are never read: no client IPs or queries end up here.
+on:
+  workflow_dispatch:
+    inputs:
+      service:
+        description: vidquery-api or vidquery-llm
+        default: vidquery-api
+      freshness:
+        description: How far back, e.g. 30m, 2h, 1d
+        default: 2h
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  logs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Load deploy config
+        run: bash infra/load-config.sh
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ env.GCP_WIF_PROVIDER }}
+          service_account: ${{ env.GCP_DEPLOY_SA }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Platform events and errors
+        env:
+          SERVICE: ${{ inputs.service }}
+          FRESHNESS: ${{ inputs.freshness }}
+        run: |
+          case "$SERVICE" in vidquery-api | vidquery-llm) ;; *) echo "::error::unknown service"; exit 1 ;; esac
+          [[ "$FRESHNESS" =~ ^[0-9]+[mhd]$ ]] || { echo "::error::freshness must look like 30m, 2h or 1d"; exit 1; }
+          filter="resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"$SERVICE\""
+          filter+=" AND NOT logName:\"run.googleapis.com%2Frequests\""
+          filter+=" AND (logName:\"run.googleapis.com%2Fvarlog%2Fsystem\" OR severity>=ERROR)"
+          gcloud logging read "$filter" --freshness="$FRESHNESS" --limit=300 --order=asc \
+            --format='value(timestamp,severity,resource.labels.revision_name,textPayload,jsonPayload.message)' \
+            | cut -c1-500
