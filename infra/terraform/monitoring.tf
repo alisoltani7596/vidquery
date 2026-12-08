@@ -196,17 +196,18 @@ resource "google_monitoring_alert_policy" "llm_long_running" {
 }
 
 # ---------------------------------------------------------------- dashboard
+# Written the way the API stores it (targetAxis set, zero positions omitted) so plans stay empty.
 resource "google_monitoring_dashboard" "main" {
   dashboard_json = jsonencode({
     displayName = "vidquery demo"
     mosaicLayout = {
       columns = 12
       tiles = [
-        { xPos = 0, yPos = 0, width = 6, height = 4, widget = {
+        { width = 6, height = 4, widget = {
           title = "api request latency p50 / p95 (ms)"
           xyChart = { dataSets = [
             for p in ["ALIGN_PERCENTILE_50", "ALIGN_PERCENTILE_95"] : {
-              plotType = "LINE"
+              plotType = "LINE", targetAxis = "Y1"
               timeSeriesQuery = { timeSeriesFilter = {
                 filter      = "metric.type=\"run.googleapis.com/request_latencies\" AND resource.type=\"cloud_run_revision\" AND resource.label.service_name=\"vidquery-api\""
                 aggregation = { alignmentPeriod = "300s", perSeriesAligner = p, crossSeriesReducer = "REDUCE_MAX" }
@@ -214,21 +215,21 @@ resource "google_monitoring_dashboard" "main" {
             }
           ] }
         } },
-        { xPos = 6, yPos = 0, width = 6, height = 4, widget = {
+        { xPos = 6, width = 6, height = 4, widget = {
           title = "api requests by response class"
           xyChart = { dataSets = [{
-            plotType = "STACKED_BAR"
+            plotType = "STACKED_BAR", targetAxis = "Y1"
             timeSeriesQuery = { timeSeriesFilter = {
               filter      = "metric.type=\"run.googleapis.com/request_count\" AND resource.type=\"cloud_run_revision\" AND resource.label.service_name=\"vidquery-api\""
               aggregation = { alignmentPeriod = "300s", perSeriesAligner = "ALIGN_SUM", crossSeriesReducer = "REDUCE_SUM", groupByFields = ["metric.label.response_code_class"] }
             } }
           }] }
         } },
-        { xPos = 0, yPos = 4, width = 6, height = 4, widget = {
+        { yPos = 4, width = 6, height = 4, widget = {
           title = "search latency p50 / p95 (ms, from JSON logs)"
           xyChart = { dataSets = [
             for p in ["ALIGN_PERCENTILE_50", "ALIGN_PERCENTILE_95"] : {
-              plotType = "LINE"
+              plotType = "LINE", targetAxis = "Y1"
               timeSeriesQuery = { timeSeriesFilter = {
                 filter      = "metric.type=\"logging.googleapis.com/user/${google_logging_metric.search_latency.name}\" AND resource.type=\"cloud_run_revision\""
                 aggregation = { alignmentPeriod = "300s", perSeriesAligner = p, crossSeriesReducer = "REDUCE_MAX" }
@@ -239,17 +240,17 @@ resource "google_monitoring_dashboard" "main" {
         { xPos = 6, yPos = 4, width = 6, height = 4, widget = {
           title = "instances (api, llm)"
           xyChart = { dataSets = [{
-            plotType = "LINE"
+            plotType = "LINE", targetAxis = "Y1"
             timeSeriesQuery = { timeSeriesFilter = {
               filter      = "metric.type=\"run.googleapis.com/container/instance_count\" AND resource.type=\"cloud_run_revision\""
               aggregation = { alignmentPeriod = "60s", perSeriesAligner = "ALIGN_MAX", crossSeriesReducer = "REDUCE_SUM", groupByFields = ["resource.label.service_name"] }
             } }
           }] }
         } },
-        { xPos = 0, yPos = 8, width = 4, height = 4, widget = {
+        { yPos = 8, width = 4, height = 4, widget = {
           title = "agent questions"
           xyChart = { dataSets = [{
-            plotType = "STACKED_BAR"
+            plotType = "STACKED_BAR", targetAxis = "Y1"
             timeSeriesQuery = { timeSeriesFilter = {
               filter      = "metric.type=\"logging.googleapis.com/user/${google_logging_metric.agent_questions.name}\" AND resource.type=\"cloud_run_revision\""
               aggregation = { alignmentPeriod = "3600s", perSeriesAligner = "ALIGN_SUM", crossSeriesReducer = "REDUCE_SUM" }
@@ -259,7 +260,7 @@ resource "google_monitoring_dashboard" "main" {
         { xPos = 4, yPos = 8, width = 4, height = 4, widget = {
           title = "GPU / llm cold starts"
           xyChart = { dataSets = [{
-            plotType = "STACKED_BAR"
+            plotType = "STACKED_BAR", targetAxis = "Y1"
             timeSeriesQuery = { timeSeriesFilter = {
               filter      = "metric.type=\"logging.googleapis.com/user/${google_logging_metric.llm_cold_starts.name}\" AND resource.type=\"cloud_run_revision\""
               aggregation = { alignmentPeriod = "3600s", perSeriesAligner = "ALIGN_SUM", crossSeriesReducer = "REDUCE_SUM" }
@@ -270,7 +271,7 @@ resource "google_monitoring_dashboard" "main" {
           title = "agent steps per question (p50 / p95)"
           xyChart = { dataSets = [
             for p in ["ALIGN_PERCENTILE_50", "ALIGN_PERCENTILE_95"] : {
-              plotType = "LINE"
+              plotType = "LINE", targetAxis = "Y1"
               timeSeriesQuery = { timeSeriesFilter = {
                 filter      = "metric.type=\"logging.googleapis.com/user/${google_logging_metric.agent_steps.name}\" AND resource.type=\"cloud_run_revision\""
                 aggregation = { alignmentPeriod = "3600s", perSeriesAligner = p, crossSeriesReducer = "REDUCE_MAX" }
