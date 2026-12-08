@@ -18,6 +18,12 @@ class ServiceSettings(BaseModel):
     vector_backend: Literal["faiss", "lancedb"] = "faiss"
     lancedb_uri: str | None = Field(None, description="LanceDB database URI (gs:// or local).")
     lancedb_table: str = "library"
+    lancedb_local_copy: bool = Field(
+        True,
+        description="Copy a gs:// LanceDB database to cache_dir at startup and query the copy "
+        "(the library is ~23 MB; querying GCS directly costs ~0.8 s per search).",
+    )
+    query_cache_size: int = Field(512, ge=0, description="Text embeddings kept per instance.")
     media_base_url: str | None = Field(
         None, description="Public base URL of the media bucket; None serves media from the api."
     )

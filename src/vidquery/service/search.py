@@ -7,6 +7,7 @@ merge hits closer than ``merge_gap_s`` into segments padded by half a sampling p
 
 from __future__ import annotations
 
+import functools
 import time
 from collections.abc import Sequence
 from typing import Any, Protocol
@@ -83,9 +84,17 @@ class SearchEngine:
         self.encoder = encoder
         self.store = store
         self.catalog = catalog
+        # Text embeddings per instance: the example queries and repeated searches skip the
+        # encoder (~0.6 s on Cloud Run's 2 vCPU).
+        self._cached = functools.lru_cache(maxsize=settings.query_cache_size)(self._encode_one)
+
+    def _encode_one(self, text: str) -> np.ndarray:
+        emb = self.encoder.encode([text])[0]
+        emb.setflags(write=False)  # shared by every hit of the cache
+        return emb
 
     def encode(self, text: str) -> np.ndarray:
-        return self.encoder.encode([text])[0]
+        return self._cached(text)
 
     def search(
         self,

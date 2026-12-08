@@ -18,6 +18,7 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response, status
@@ -72,8 +73,13 @@ def build_components(settings: ServiceSettings) -> Components:
             parquet = str(local / "embeddings.parquet")
         else:
             parquet = uri
+    copy_dir = Path(settings.cache_dir) / "lancedb" if settings.lancedb_local_copy else None
     store = open_store(
-        settings.vector_backend, parquet, settings.lancedb_uri, settings.lancedb_table
+        settings.vector_backend,
+        parquet,
+        settings.lancedb_uri,
+        settings.lancedb_table,
+        local_copy_dir=copy_dir,
     )
     t_store = time.perf_counter() - t0
 

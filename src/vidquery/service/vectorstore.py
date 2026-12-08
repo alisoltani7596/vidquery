@@ -16,6 +16,8 @@ from typing import Any, Protocol
 
 import numpy as np
 
+from vidquery.service import storage
+
 log = logging.getLogger(__name__)
 
 COLUMNS = ("id", "video_id", "t", "frame_index", "kind", "box", "det_score")
@@ -176,11 +178,22 @@ def build_lance(parquet_path: str | Path, uri: str, table: str = "library") -> i
 
 
 def open_store(
-    backend: str, parquet_path: str | Path | None, lancedb_uri: str | None, table: str = "library"
+    backend: str,
+    parquet_path: str | Path | None,
+    lancedb_uri: str | None,
+    table: str = "library",
+    local_copy_dir: str | Path | None = None,
 ) -> VectorStore:
+    """Open the configured store. With ``local_copy_dir``, a gs:// LanceDB database is copied
+    there first and the copy is queried: GCS stays the source of truth, and each instance reads
+    a snapshot taken at its start-up instead of paying GCS round trips on every search."""
     if backend == "lancedb":
         if not lancedb_uri:
             raise ValueError("vector_backend=lancedb needs lancedb_uri")
+        if local_copy_dir is not None and storage.is_gcs(lancedb_uri):
+            local, info = storage.local_dir(lancedb_uri.rstrip("/"), local_copy_dir)
+            log.info("querying a local copy of %s: %s", lancedb_uri, info)
+            return LanceStore(str(local), table)
         return LanceStore(lancedb_uri, table)
     if parquet_path is None:
         raise ValueError("vector_backend=faiss needs the bundle's embeddings.parquet")

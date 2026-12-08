@@ -135,6 +135,49 @@ def test_lancedb_matches_faiss(bundle: Path, tmp_path: Path) -> None:
         assert c.get("/health").json()["startup"]["store"]["backend"] == "lancedb"
 
 
+def test_lancedb_gcs_is_queried_from_a_local_copy(
+    bundle: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("lancedb")
+    from vidquery.service import storage, vectorstore
+
+    build_ok = vectorstore.build_lance(bundle / "embeddings.parquet", str(tmp_path / "remote"))
+    assert build_ok == 64
+    copied: list[tuple[str, Path]] = []
+
+    def fake_local_dir(uri: str, cache_dir: str | Path) -> tuple[Path, dict[str, float]]:
+        copied.append((uri, Path(cache_dir)))  # stands in for the GCS download
+        return tmp_path / "remote", {"download_s": 0.0, "bytes": 1.0}
+
+    monkeypatch.setattr(storage, "local_dir", fake_local_dir)
+    store = vectorstore.open_store(
+        "lancedb", None, "gs://lib/lancedb/", local_copy_dir=tmp_path / "cache"
+    )
+    assert copied == [("gs://lib/lancedb", tmp_path / "cache")]
+    assert isinstance(store, vectorstore.LanceStore) and len(store) == 64
+    assert store.uri == str(tmp_path / "remote")
+
+
+def test_query_embeddings_are_cached(bundle: Path) -> None:
+    s = settings_for(bundle)
+    comps = build_components(s)
+    engine = comps.engine
+    calls: list[list[str]] = []
+    real = engine.encoder.encode
+
+    def counting(texts: list[str]) -> np.ndarray:
+        calls.append(list(texts))
+        return real(texts)
+
+    engine.encoder.encode = counting  # type: ignore[method-assign]
+    a = engine.search("red jacket")
+    b = engine.search("red jacket")
+    assert calls == [["red jacket"]]  # the second search reused the embedding
+    assert [x.video_id for x in a.segments] == [x.video_id for x in b.segments]
+    with pytest.raises(ValueError):
+        engine.encode("red jacket")[0] = 1.0  # shared, so read-only
+
+
 def test_rate_limiter_daily_cap_and_logs() -> None:
     rl = RateLimiter(per_minute=60, burst=2)
     assert rl.check("a", now=0.0) == 0.0 and rl.check("a", now=0.0) == 0.0
