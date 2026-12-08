@@ -39,7 +39,20 @@ jobs:
           [[ "$FRESHNESS" =~ ^[0-9]+[mhd]$ ]] || { echo "::error::freshness must look like 30m, 2h or 1d"; exit 1; }
           filter="resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"$SERVICE\""
           filter+=" AND NOT logName:\"run.googleapis.com%2Frequests\""
-          filter+=" AND (logName:\"run.googleapis.com%2Fvarlog%2Fsystem\" OR severity>=ERROR)"
+          filter+=" AND (logName:\"run.googleapis.com%2Fvarlog%2Fsystem\" OR severity>=WARNING)"
           gcloud logging read "$filter" --freshness="$FRESHNESS" --limit=300 --order=asc \
             --format='value(timestamp,severity,resource.labels.revision_name,textPayload,jsonPayload.message)' \
             | cut -c1-500
+      - name: Failed requests (status, latency, path and Cloud Run's reason only)
+        env:
+          SERVICE: ${{ inputs.service }}
+          FRESHNESS: ${{ inputs.freshness }}
+        run: |
+          case "$SERVICE" in vidquery-api | vidquery-llm) ;; *) exit 1 ;; esac
+          [[ "$FRESHNESS" =~ ^[0-9]+[mhd]$ ]] || exit 1
+          filter="resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"$SERVICE\""
+          filter+=" AND logName:\"run.googleapis.com%2Frequests\" AND httpRequest.status>=500"
+          # No remote IP, user agent or query string: the path is cut at the first "?".
+          gcloud logging read "$filter" --freshness="$FRESHNESS" --limit=100 --order=asc \
+            --format='value(timestamp,httpRequest.status,httpRequest.latency,httpRequest.requestMethod,httpRequest.requestUrl,textPayload)' \
+            | sed -E 's#https?://[^/[:space:]]+##; s#\?[^[:space:]]*##' | cut -c1-500
