@@ -8,6 +8,11 @@ back to automatic scaling, and times the first /health and /search. /health's up
 whether that request really started a fresh process (an uptime check can sneak in first); the
 instance's own startup report (model load, vector store, warm-up) comes from /health too.
 
+Right after the switch back, some of Google's front ends still hold the old setting for a few
+seconds and answer 500 without forwarding the request (seen on the first live run: the 500s are
+absent from the service's request log). The probe waits SETTLE_S before the first request and
+retries such 500s, reporting how many it needed.
+
     python scripts/coldstart.py --project vidquery-demo --region us-central1 --runs 3
 
 Needs gcloud credentials allowed to update the service. The api is unavailable for a few
@@ -27,6 +32,7 @@ from typing import Any
 import httpx
 
 RUN_API = "https://run.googleapis.com/v2"
+SETTLE_S = 30
 
 
 def access_token() -> str:
@@ -58,23 +64,39 @@ def service_url(client: httpx.Client, service: str) -> str:
     return str(client.get(f"{RUN_API}/{service}").raise_for_status().json()["uri"])
 
 
+def get_retrying(http: httpx.Client, url: str, **kw: Any) -> tuple[httpx.Response, int]:
+    """GET, retrying 5xx answers that never reached the service (see the module docstring)."""
+    for attempt in range(4):
+        r = http.get(url, **kw)
+        if r.status_code < 500 or attempt == 3:
+            return r.raise_for_status(), attempt
+        time.sleep(5)
+    raise AssertionError("unreachable")
+
+
 def one_run(gcp: httpx.Client, http: httpx.Client, service: str, url: str) -> dict[str, Any]:
     set_scaling(gcp, service, {"scalingMode": "MANUAL", "manualInstanceCount": 0})
     try:
         time.sleep(15)  # let the stopped instances go away
     finally:
         set_scaling(gcp, service, {"scalingMode": "AUTOMATIC"})
+    # The scaling change reaches Google's front ends over a few seconds; until then some of them
+    # answer 500 without forwarding the request (nothing in the service's request log).
+    time.sleep(SETTLE_S)
     t0 = time.perf_counter()
-    health = http.get(f"{url}/health").raise_for_status().json()
+    health_r, health_retries = get_retrying(http, f"{url}/health")
     t_health = time.perf_counter() - t0
+    health = health_r.json()
     t0 = time.perf_counter()
-    search = http.get(f"{url}/search", params={"q": "a man in a white sweater"})
+    search, search_retries = get_retrying(
+        http, f"{url}/search", params={"q": "a man in a white sweater"}
+    )
     t_search = time.perf_counter() - t0
-    search.raise_for_status()
     return {
         "first_health_s": round(t_health, 2),
         "first_search_s": round(t_search, 2),
         "search_timings_ms": search.json().get("timings_ms"),
+        "retries": health_retries + search_retries,
         # A fresh process has been up for less time than this request took.
         "cold": health["uptime_s"] <= t_health + 2,
         "uptime_s": health["uptime_s"],

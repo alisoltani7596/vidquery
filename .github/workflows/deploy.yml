@@ -66,14 +66,26 @@ jobs:
           gcloud artifacts repositories describe vidquery --location "$GCP_REGION" --format='value(name)' \
             || { echo "::error::Artifact Registry repo missing: deploy once with ENABLE_API=false and LLM_MODE=off first"; exit 1; }
           gcloud auth configure-docker "$GCP_REGION-docker.pkg.dev" --quiet
+      # The tag is a hash of the image's inputs. A commit that does not touch them (docs, workflows,
+      # Terraform) reuses the pushed image, so its digest and the running revision stay the same
+      # and no user meets an unneeded cold start.
       - name: Build and push the api image
         id: push
         if: env.ENABLE_API == 'true'
         run: |
-          sha=$(git rev-parse --short=12 HEAD)
-          docker build -f docker/Dockerfile.api -t "$REGISTRY/api:$sha" .
-          docker push "$REGISTRY/api:$sha"
-          digest=$(docker inspect --format='{{index .RepoDigests 0}}' "$REGISTRY/api:$sha")
+          key=$(git ls-tree -r HEAD -- docker/Dockerfile.api docker/requirements-api.txt \
+            pyproject.toml README.md src | sha256sum | cut -c1-16)
+          tag="$REGISTRY/api:in-$key"
+          digest=$(gcloud artifacts docker images describe "$tag" \
+            --format='value(image_summary.digest)' 2>/dev/null || true)
+          if [[ -n "$digest" ]]; then
+            echo "inputs unchanged: reusing $tag" | tee -a "$GITHUB_STEP_SUMMARY"
+            digest="$REGISTRY/api@$digest"
+          else
+            docker build -f docker/Dockerfile.api -t "$tag" .
+            docker push "$tag"
+            digest=$(docker inspect --format='{{index .RepoDigests 0}}' "$tag")
+          fi
           echo "api_image=$digest" >> "$GITHUB_OUTPUT"
           echo "api image: $digest" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Mirror the llama.cpp server image (CPU llm fallback)

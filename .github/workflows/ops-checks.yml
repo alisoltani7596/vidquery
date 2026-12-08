@@ -43,7 +43,7 @@ jobs:
       - name: Warm load test
         if: contains(inputs.checks, 'loadtest')
         run: |
-          curl -fsS "$URL/health" > /dev/null
+          curl -fsS --retry 5 --retry-all-errors --retry-delay 10 --max-time 120 "$URL/health" > /dev/null
           locust -f scripts/loadtest/locustfile.py --host "$URL" --headless -u 1 -r 1 -t 4m \
             --csv loadtest --only-summary
           python - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
