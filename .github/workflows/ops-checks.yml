@@ -10,6 +10,9 @@ on:
       checks:
         description: "Space-separated: coldstart loadtest agenteval"
         default: "coldstart loadtest"
+      agent_only:
+        description: "agenteval: question ids to run (space-separated); empty runs all 20"
+        default: ""
 
 permissions:
   contents: read
@@ -56,6 +59,11 @@ jobs:
           PY
       - name: Agent eval (real model)
         if: contains(inputs.checks, 'agenteval')
+        env:
+          ONLY: ${{ inputs.agent_only }}
         run: |
-          python scripts/agent_eval.py --url "$URL" --md agent-eval.md --json agent-eval.json
-          cat agent-eval.md >> "$GITHUB_STEP_SUMMARY"
+          [[ "$ONLY" =~ ^[a-z0-9\ -]*$ ]] || { echo "::error::bad question ids"; exit 1; }
+          # shellcheck disable=SC2086 # word splitting of the id list is intended
+          python scripts/agent_eval.py --url "$URL" --md agent-eval.md --json agent-eval.json \
+            ${ONLY:+--only $ONLY}
+          cat agent-eval.md | tee -a "$GITHUB_STEP_SUMMARY"
