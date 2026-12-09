@@ -4,11 +4,12 @@ name: Ops checks
 #   coldstart  three forced cold starts of the api (instances stopped, then a first request)
 #   loadtest   4 minutes of warm /search traffic with Locust, under the per-IP limit
 #   agenteval  the 20-question agent eval (spends GPU time in gpu mode)
+#   status     observability and cost guardrails: uptime, log metrics, traces, alerts, budget
 on:
   workflow_dispatch:
     inputs:
       checks:
-        description: "Space-separated: coldstart loadtest agenteval"
+        description: "Space-separated: coldstart loadtest agenteval status"
         default: "coldstart loadtest"
       agent_only:
         description: "agenteval: question ids to run (space-separated); empty runs all 20"
@@ -38,6 +39,9 @@ jobs:
         run: |
           pip install --no-deps . && pip install httpx pydantic "locust>=2.30"
           echo "URL=$(gcloud run services describe vidquery-api --region "$GCP_REGION" --format='value(status.url)')" >> "$GITHUB_ENV"
+      - name: Observability and guardrails status
+        if: contains(inputs.checks, 'status')
+        run: python scripts/ops_status.py --project "$GCP_PROJECT" --region "$GCP_REGION" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Cold start
         if: contains(inputs.checks, 'coldstart')
         run: |
