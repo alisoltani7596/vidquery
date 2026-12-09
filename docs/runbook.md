@@ -17,15 +17,26 @@ through Workload Identity Federation (no service account keys exist).
 Workflow settings live in `infra/deploy.env` (committed, non-secret IDs and switches, read by
 `infra/load-config.sh`): project, WIF provider, deployer service account, buckets, and the
 switches `DEPLOY_ENABLED`, `ENABLE_API`, `LLM_MODE` (`off`/`cpu`/`gpu`), `TEXT_ENCODER_VARIANT`,
-`API_CPU`, `API_MEMORY`. Changing a switch is a commit to `main`. The alert email is the
-repository secret `ALERT_EMAIL`. The billing account and project number are looked up by
-Terraform.
+`API_CPU`, `API_MEMORY`, plus `LLAMACPP_TAG` (the llama.cpp server image, pinned by digest).
+Changing a switch is a commit to `main`. The alert email is the repository secret `ALERT_EMAIL`;
+without it the alert policies exist but notify nobody (the **Ops checks** `status` row
+"notification channels" shows this). The billing account, its currency and the project number
+are looked up by Terraform.
 
 ## Deploy
 
 Normal path: push to `main`. CI (`ci.yml`) runs lint, types, tests and the CPU image build; on
 success `deploy.yml` builds and pushes the api image (deployed by digest), runs
 `terraform apply`, then smoke-tests `GET /health` and one `GET /search`.
+
+The api image is tagged `api:in-<hash>`, a hash of everything that goes into it (`src/`,
+`docker/Dockerfile.api`, `docker/requirements-api.txt`, `pyproject.toml`, `README.md`). When a
+push leaves those unchanged, the deploy reuses the existing image, Terraform sees the same
+digest, and no new revision rolls out, so a docs or workflow commit does not cold-start the api.
+In cpu mode the llama.cpp image is mirrored into Artifact Registry once per `LLAMACPP_TAG`
+(the amd64 image, deployed by the digest the registry reports). llama.cpp renames server flags
+between builds (`--no-mmap` became `--load-mode none`), so change `LLAMACPP_TAG` deliberately
+and watch the first llm start in the **Service logs** workflow.
 
 By hand: Actions → Deploy → Run workflow (main). To change the llm backend, set `LLM_MODE` in
 `infra/deploy.env` and push.
@@ -70,6 +81,24 @@ Terraform state is versioned in the state bucket if a bad apply has to be undone
 * **Library bundle:** re-upload with `bootstrap.sh` (it rsyncs), re-run **Publish library**,
   then Deploy (a new revision reloads the catalog).
 
+## Operations workflows
+
+All are manual (Actions → workflow → Run workflow) and print only names, counts, statuses and
+paths: the repository is public, so its Action logs must not show client IPs, user agents or
+query text.
+
+| Workflow | What it does |
+|---|---|
+| **Ops checks** `status` | one row per guardrail: uptime pass rate, data in the log-based metrics, traces, alert policies and channels, dashboard, budget and thresholds, kill switch, llm scaling mode |
+| **Ops checks** `coldstart` | three forced cold starts of the api: service scaling set to manual 0, back to automatic, wait 30 s, then time `/health` and the first `/search`. A run counts as cold only if the instance's uptime is no older than the first request. Takes about 5 minutes; the api is unavailable during each stop |
+| **Ops checks** `loadtest` | 4 minutes of Locust traffic under the per-IP limit, split into repeated queries (served from the per-instance embedding cache) and new text (encoder runs) |
+| **Ops checks** `agenteval` | the 20-question agent eval against the live api (`agent_only` runs a subset); answers are printed truncated |
+| **Service logs** | platform events and errors, the llm container's own output, and requests at or above a status code (path only), for either service over a chosen window |
+| **Cost estimate** | current catalog list prices for the SKUs in use |
+
+Locally, the same scripts run with your own gcloud login: `scripts/ops_status.py`,
+`scripts/coldstart.py`, `scripts/agent_eval.py --url ...`, `scripts/cost_estimate.py`.
+
 ## Alerts: what they mean and what to do
 
 ### api-down
@@ -83,7 +112,10 @@ Terraform state is versioned in the state bucket if a bad apply has to be undone
    deploy caused it.
 
 ### errors
-*vidquery api 5xx errors*: more than five 5xx in 10 minutes. Check the error logs (above).
+*vidquery api 5xx errors*: more than five 5xx in 10 minutes. Check the error logs (above), or
+run **Service logs** with `min_status` 500. A 500 that is in no request log came from the Cloud
+Run front end, typically for a few seconds after a scaling change (a cold-start probe or the
+kill switch).
 `503 no llm configured` is expected when `LLM_MODE=off`; LLM timeouts show up as agent answers
 with `error` set, not 5xx. Roll back if a new revision introduced it.
 
@@ -103,8 +135,11 @@ gcloud run services update vidquery-llm --region us-central1 --scaling=0   # sto
 gcloud run services update vidquery-llm --region us-central1 --scaling=auto # re-enable later
 ```
 
-### Budget emails (50%, 90%, 100% of $20)
-Sent by Cloud Billing to the alert email and billing admins. Billing data lags usage by hours.
+### Budget emails (50%, 90%, 100% of 20 per month)
+The budget is set in the billing account's currency, which is CAD here (`terraform output
+billing_currency`), so 20 means CAD 20, about US$14.50: stricter than the $20 target. Credits
+are excluded, so free-trial credit does not hide spend. Emails go to billing admins, and to the
+alert email when `ALERT_EMAIL` is set. Billing data lags usage by hours.
 At 100% the kill switch stops the llm service (manual scaling, 0 instances); the api keeps
 serving search, and `/agent` answers that the model is unavailable. Check:
 `gcloud logging read 'resource.labels.service_name="vidquery-killswitch"' --limit 20`.
