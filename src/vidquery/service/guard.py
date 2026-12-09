@@ -159,6 +159,10 @@ class LlmBudget:
     over calls. The month's estimate is kept in a shared JSON document; once it reaches
     ``monthly_usd`` the agent is refused until the month rolls over. ``daily_wakes`` limits how
     many times a day a sleeping service may be woken up (each wake costs start-up + idle tail).
+
+    Whether a call wakes the service is judged by ``warm_s``, how long Cloud Run keeps an idle
+    instance (about 15 minutes), not by the billed tail: with request-based billing (the CPU
+    llm) nothing is billed between requests, yet calls a few seconds apart reach a warm instance.
     """
 
     def __init__(
@@ -170,8 +174,10 @@ class LlmBudget:
         daily_wakes: int,
         state: JsonState,
         clock: Callable[[], float] = time.time,
+        warm_s: float = 900.0,
     ) -> None:
         self.monthly_usd = monthly_usd
+        self.warm_s = max(warm_s, idle_tail_s)
         self.cost_per_s = cost_per_hour / 3600.0
         self.idle_tail_s = idle_tail_s
         self.startup_s = startup_s
@@ -188,13 +194,13 @@ class LlmBudget:
         name, day = self._names(now)
         doc = self.state.read(name)
         billed = float(doc.get("billed_s", 0.0))
-        until = float(doc.get("billed_until", 0.0))
+        warm_until = float(doc.get("warm_until", 0.0))
         return {
             "spent_usd": round(billed * self.cost_per_s, 2),
             "budget_usd": self.monthly_usd,
             "billed_hours": round(billed / 3600, 2),
-            "asleep": now >= until,
-            "wakes_today": int(doc.get("wakes", {}).get(day, 0)),
+            "asleep": now >= warm_until,
+            "wakes_today": int(doc.get("cold_starts", {}).get(day, 0)),
             "daily_wakes": self.daily_wakes,
         }
 
@@ -219,14 +225,21 @@ class LlmBudget:
         def step(doc: dict[str, Any]) -> tuple[dict[str, Any], None]:
             billed = float(doc.get("billed_s", 0.0))
             until = float(doc.get("billed_until", 0.0))
-            wakes = dict(doc.get("wakes", {}))
-            if start >= until:  # the service was (estimated) asleep: a cold start
+            warm_until = float(doc.get("warm_until", until))
+            # "cold_starts" replaced "wakes", which counted every call in cpu mode (tail 0).
+            wakes = dict(doc.get("cold_starts", {}))
+            if start >= warm_until:  # the service was (estimated) asleep: a cold start
                 billed += self.startup_s + (end - start) + tail
                 wakes[day] = int(wakes.get(day, 0)) + 1
-            else:
-                billed += max(0.0, end + tail - until)
-            until = max(until, end + tail)
-            return {"billed_s": billed, "billed_until": until, "wakes": wakes}, None
+            else:  # billed time is the union of [start, end + tail] over calls
+                billed += max(0.0, end + tail - max(start, until))
+            doc = {
+                "billed_s": billed,
+                "billed_until": max(until, end + tail),
+                "warm_until": max(warm_until, end + self.warm_s),
+                "cold_starts": wakes,
+            }
+            return doc, None
 
         try:
             self.state.update(name, step)

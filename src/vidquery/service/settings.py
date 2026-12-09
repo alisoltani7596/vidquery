@@ -53,6 +53,9 @@ class ServiceSettings(BaseModel):
     llm_idle_tail_s: float = Field(900.0, ge=0, description="Billed idle time after a request.")
     llm_startup_s: float = Field(180.0, ge=0, description="Billed start-up time per cold start.")
     llm_daily_wakes: int = Field(2, ge=0, description="Cold starts allowed per UTC day.")
+    llm_warm_s: float = Field(
+        900.0, ge=0, description="How long an idle llm instance stays up (cold-start estimate)."
+    )
 
     # guardrails
     rate_limit_search_per_min: int = 30

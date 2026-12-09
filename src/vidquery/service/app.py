@@ -131,6 +131,7 @@ def create_app(
         startup_s=settings.llm_startup_s,
         daily_wakes=settings.llm_daily_wakes,
         state=shared_state,
+        warm_s=settings.llm_warm_s,
     )
 
     @asynccontextmanager

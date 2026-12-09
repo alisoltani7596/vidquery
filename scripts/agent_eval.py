@@ -27,8 +27,8 @@ def ask(client: httpx.Client, url: str, question: str, max_wait_s: float = 600) 
     while True:
         r = client.post(f"{url}/agent", json={"question": question})
         if r.status_code == 429 and time.monotonic() < deadline:
-            if "daily limit" in r.text:
-                raise SystemExit("daily agent cap reached; rerun tomorrow")
+            if "Retry-After" not in r.headers:  # a cap or budget refusal, not the rate limit
+                raise SystemExit(f"agent refused: {r.json().get('detail', r.text)}")
             time.sleep(float(r.headers.get("Retry-After", "15")) + 1)
             continue
         r.raise_for_status()

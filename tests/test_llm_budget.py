@@ -68,6 +68,23 @@ def test_request_billing_has_no_tail() -> None:
     assert cpu.status()["billed_hours"] == pytest.approx((30 + 50 + 30 + 40) / 3600, abs=0.01)
 
 
+def test_calls_inside_the_warm_window_are_not_wake_ups() -> None:
+    # Request-based billing has no tail, but Cloud Run keeps the instance for ~15 min: the
+    # several llm calls of one agent question are one cold start, billed for their own time.
+    clock = Clock(T0)
+    cpu = LlmBudget(5.0, 0.76, 0.0, 45.0, 1, JsonState(), clock)
+    for i in range(6):
+        start = T0 + i * 20
+        cpu.record(start, start + 10)
+    clock.t = T0 + 200
+    st = cpu.status()
+    assert st["wakes_today"] == 1 and not st["asleep"]
+    assert st["billed_hours"] == pytest.approx((45 + 6 * 10) / 3600, abs=0.001)
+    clock.t = T0 + 100 + 10 + 900  # warm window over: asleep, and the one wake-up is used
+    ok, why = cpu.admit()
+    assert not ok and "wake-ups are used up" in (why or "")
+
+
 def test_daily_cap_on_shared_state() -> None:
     state = JsonState()
     a, b = DailyCap(3, state=state), DailyCap(3, state=state)  # two api instances
