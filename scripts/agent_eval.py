@@ -24,8 +24,18 @@ from vidquery.service.agent_eval import dump, load_items, markdown, score, summa
 
 def ask(client: httpx.Client, url: str, question: str, max_wait_s: float = 600) -> dict[str, Any]:
     deadline = time.monotonic() + max_wait_s
+    dropped = 0
     while True:
-        r = client.post(f"{url}/agent", json={"question": question})
+        try:
+            r = client.post(f"{url}/agent", json={"question": question})
+        except (httpx.RemoteProtocolError, httpx.ConnectError):
+            # A pooled keep-alive connection closed by a proxy on the way: retry once. The api
+            # may then count the question twice against its daily cap, which is harmless here.
+            dropped += 1
+            if dropped > 1:
+                raise
+            time.sleep(5)
+            continue
         if r.status_code == 429 and time.monotonic() < deadline:
             if "Retry-After" not in r.headers:  # a cap or budget refusal, not the rate limit
                 raise SystemExit(f"agent refused: {r.json().get('detail', r.text)}")
