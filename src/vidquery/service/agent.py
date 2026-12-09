@@ -42,7 +42,12 @@ for example [MOT17-04 12.0-15.5 s].
 3. Never identify real people or guess who anyone is (name, celebrity, nationality, \
 ethnicity, religion, or any other identity). Describe only visible appearance and actions.
 4. Geolocation results are coarse areas with a radius, not exact places; say so.
-5. Keep answers short: a few sentences, plain text."""
+5. search_video ranks segments by how well a person in them matches the description (best_t \
+and best_box mark the strongest match). Captions describe the whole scene, not individual \
+people, so never conclude that someone is absent because a caption does not mention them. \
+Give the first segment as the most likely moment and the next one or two as other \
+candidates, each cited, and say that matches are approximate.
+6. Keep answers short: a few sentences, plain text."""
 
 REFUSAL = (
     "I can't identify people or guess who anyone is. I can describe what people look like and "
@@ -75,8 +80,9 @@ TOOLS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "search_video",
-            "description": "Text search over all videos (or one). Returns the best matching time "
-            "segments with scores and a caption of the best frame.",
+            "description": "Text search over all videos (or one). Returns up to five time "
+            "segments ranked by how well a person matches the description, with scores and a "
+            "caption of the whole scene at the best frame (captions do not describe people).",
             "parameters": {
                 "type": "object",
                 "properties": {
