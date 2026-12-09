@@ -21,6 +21,10 @@ permissions:
   contents: read
   id-token: write
 
+defaults:
+  run:
+    shell: bash  # -eo pipefail: a failing command piped into tee fails the step
+
 jobs:
   config:
     if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'

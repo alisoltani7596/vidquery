@@ -10,6 +10,10 @@ permissions:
   contents: read
   id-token: write
 
+defaults:
+  run:
+    shell: bash  # -eo pipefail: a failing command piped into tee fails the step
+
 jobs:
   inspect:
     runs-on: ubuntu-latest

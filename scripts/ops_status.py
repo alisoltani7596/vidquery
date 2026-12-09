@@ -24,6 +24,7 @@ from typing import Any
 import httpx
 
 MON = "https://monitoring.googleapis.com/v3"
+DASH = "https://monitoring.googleapis.com/v1"  # dashboards are only in v1
 TRACE = "https://cloudtrace.googleapis.com/v1"
 RUN = "https://run.googleapis.com/v2"
 FUNCS = "https://cloudfunctions.googleapis.com/v2"
@@ -113,7 +114,7 @@ def check_channels(c: httpx.Client, project: str) -> str:
 
 
 def check_dashboard(c: httpx.Client, project: str) -> str:
-    r = c.get(f"{MON}/projects/{project}/dashboards")
+    r = c.get(f"{DASH}/projects/{project}/dashboards")
     r.raise_for_status()
     dashes = r.json().get("dashboards", [])
     mine = [d for d in dashes if d.get("displayName") == "vidquery demo"]
