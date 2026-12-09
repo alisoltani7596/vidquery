@@ -46,7 +46,8 @@ ethnicity, religion, or any other identity). Describe only visible appearance an
 and best_box mark the strongest match). Captions describe the whole scene, not individual \
 people, so never conclude that someone is absent because a caption does not mention them. \
 Give the first segment as the most likely moment and the next one or two as other \
-candidates, each cited, and say that matches are approximate.
+candidates, and say that matches are approximate. Each segment has a cite field: copy it \
+exactly into the answer, square brackets included.
 6. Keep answers short: a few sentences, plain text."""
 
 REFUSAL = (
@@ -74,6 +75,11 @@ _TOOL_POOL = ThreadPoolExecutor(max_workers=8, thread_name_prefix="tool")
 CITATION = re.compile(
     r"\[([A-Za-z0-9._-]+)\s+(\d+(?:\.\d+)?)\s*(?:-|–|to)\s*(\d+(?:\.\d+)?)\s*s?\]"
 )
+# A time range written without the citation form ("between **11.5 and 15.5 seconds**").
+LOOSE_RANGE = re.compile(
+    r"(\d+(?:\.\d+)?)\s*(?:s|secs?|seconds?)?\s*(?:-|–|to|and)\s*(\d+(?:\.\d+)?)\s*"
+    r"(?:s|secs?|seconds?)\b"
+)
 
 TOOLS: list[dict[str, Any]] = [
     {
@@ -82,7 +88,8 @@ TOOLS: list[dict[str, Any]] = [
             "name": "search_video",
             "description": "Text search over all videos (or one). Returns up to five time "
             "segments ranked by how well a person matches the description, with scores and a "
-            "caption of the whole scene at the best frame (captions do not describe people).",
+            "caption of the whole scene at the best frame (scene captions do not describe "
+            "people), and a cite string to copy into the answer.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -269,7 +276,8 @@ class Agent:
                     "score": s.score,
                     "best_t": s.best_t,
                     "best_box": s.best_box,
-                    "caption": s.caption,
+                    "scene_caption": s.caption,
+                    "cite": f"[{s.video_id} {s.start:g}-{s.end:g} s]",
                 }
             )
         return {"query": query, "segments": out}
@@ -530,10 +538,24 @@ class Agent:
         return result
 
     def _citations(self, answer: str) -> list[Citation]:
+        """Citations in the answer, in order. Besides the ``[video_id start-end s]`` form, a plain
+        time range counts when it equals exactly one segment a tool returned (small models often
+        drop the brackets); such a citation is grounded by construction."""
+        found: list[tuple[int, str, float, float]] = []
+        spans: list[tuple[int, int]] = []
+        for m in CITATION.finditer(answer):
+            found.append((m.start(), m.group(1), float(m.group(2)), float(m.group(3))))
+            spans.append(m.span())
+        for m in LOOSE_RANGE.finditer(answer):
+            if any(a <= m.start() < b for a, b in spans):
+                continue
+            t0, t1 = float(m.group(1)), float(m.group(2))
+            vids = {v for v, s, e in self._seen if abs(s - t0) < 0.01 and abs(e - t1) < 0.01}
+            if len(vids) == 1:
+                found.append((m.start(), vids.pop(), t0, t1))
         out: list[Citation] = []
         seen: set[tuple[str, float, float]] = set()
-        for m in CITATION.finditer(answer):
-            vid, t0, t1 = m.group(1), float(m.group(2)), float(m.group(3))
+        for _, vid, t0, t1 in sorted(found):
             if (vid, t0, t1) in seen:
                 continue
             seen.add((vid, t0, t1))

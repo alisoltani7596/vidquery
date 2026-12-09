@@ -137,6 +137,29 @@ def test_search_then_grounded_answer(comps: Components) -> None:
     }
 
 
+def test_plain_time_ranges_matching_a_returned_segment_become_citations(
+    comps: Components,
+) -> None:
+    def reply(messages: list[dict[str, Any]], tools: Any) -> dict[str, Any]:
+        segs = json.loads(messages[-1]["content"])["segments"]
+        first = segs[0]
+        assert first["cite"] == f"[{first['video_id']} {first['start']:g}-{first['end']:g} s]"
+        assert "scene_caption" in first and "caption" not in first
+        # Bold, no brackets, "and" instead of a dash: still the first segment's exact times.
+        return answer(
+            f"Someone in red appears between **{first['start']} and {first['end']} seconds**, "
+            "and again at 0.0-0.1 s."
+        )
+
+    llm = FakeLLM([tool_call("search_video", {"query": "red jacket"}), reply])
+    res = agent_for(comps, llm).ask("When does someone in a red jacket appear?")
+    seg = res.steps[0].tool_calls[0].result["segments"][0]
+    # The unmatched range (no returned segment has those times) is not turned into a citation.
+    assert [(c.video_id, c.start, c.end, c.grounded) for c in res.citations] == [
+        (seg["video_id"], seg["start"], seg["end"], True)
+    ]
+
+
 def test_ungrounded_and_unknown_citations(comps: Components) -> None:
     llm = FakeLLM([answer("See [vid-b 0.0-1.0 s] and [nope 1-2 s].")])
     res = agent_for(comps, llm).ask("Show me something")
