@@ -33,6 +33,8 @@ jobs:
           workload_identity_provider: ${{ env.GCP_WIF_PROVIDER }}
           service_account: ${{ env.GCP_DEPLOY_SA }}
       - uses: google-github-actions/setup-gcloud@v2
+      # gcloud applies --freshness only with --order=desc, so read newest first (the latest 300
+      # entries in the window) and print them oldest first with tac.
       - name: Platform events and errors
         env:
           SERVICE: ${{ inputs.service }}
@@ -43,9 +45,9 @@ jobs:
           filter="resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"$SERVICE\""
           filter+=" AND NOT logName:\"run.googleapis.com%2Frequests\""
           filter+=" AND (logName:\"run.googleapis.com%2Fvarlog%2Fsystem\" OR severity>=WARNING)"
-          gcloud logging read "$filter" --freshness="$FRESHNESS" --limit=300 --order=asc \
+          gcloud logging read "$filter" --freshness="$FRESHNESS" --limit=300 --order=desc \
             --format='value(timestamp,severity,resource.labels.revision_name,textPayload,jsonPayload.message,protoPayload.status.message)' \
-            | cut -c1-500
+            | tac | cut -c1-500
       # llama.cpp's own output: model loading and errors. The llm is private (only the api calls
       # it) and llama-server does not log prompts at its default verbosity.
       - name: llm container output
@@ -56,8 +58,8 @@ jobs:
           [[ "$FRESHNESS" =~ ^[0-9]+[mhd]$ ]] || exit 1
           filter="resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"vidquery-llm\""
           filter+=" AND (logName:\"run.googleapis.com%2Fstdout\" OR logName:\"run.googleapis.com%2Fstderr\")"
-          gcloud logging read "$filter" --freshness="$FRESHNESS" --limit=300 --order=asc \
-            --format='value(timestamp,resource.labels.revision_name,textPayload)' | cut -c1-400
+          gcloud logging read "$filter" --freshness="$FRESHNESS" --limit=300 --order=desc \
+            --format='value(timestamp,resource.labels.revision_name,textPayload)' | tac | cut -c1-400
       - name: Requests (status, latency, path and Cloud Run's reason only)
         env:
           SERVICE: ${{ inputs.service }}
@@ -69,6 +71,6 @@ jobs:
           filter="resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"$SERVICE\""
           filter+=" AND logName:\"run.googleapis.com%2Frequests\" AND httpRequest.status>=$MIN_STATUS"
           # No remote IP, user agent or query string: the path is cut at the first "?".
-          gcloud logging read "$filter" --freshness="$FRESHNESS" --limit=300 --order=asc \
+          gcloud logging read "$filter" --freshness="$FRESHNESS" --limit=300 --order=desc \
             --format='value(timestamp,httpRequest.status,httpRequest.latency,httpRequest.requestMethod,httpRequest.requestUrl,textPayload)' \
-            | sed -E 's#https?://[^/[:space:]]+##; s#\?[^[:space:]]*##' | cut -c1-500
+            | sed -E 's#https?://[^/[:space:]]+##; s#\?[^[:space:]]*##' | tac | cut -c1-500
