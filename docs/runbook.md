@@ -152,3 +152,19 @@ Terraform ignores the llm's service-level scaling, so a deploy will not undo the
 `gs://vidquery-demo-library/state/agent-calls-<UTC date>.json`, compare-and-swap updates).
 `/search` allows 30 per minute per IP. To reset today's agent counter:
 `gcloud storage rm gs://vidquery-demo-library/state/agent-calls-$(date -u +%F).json`.
+
+The api also keeps its own estimate of what the llm costs, without waiting for billing data, in
+`gs://vidquery-demo-library/state/llm-usage-<YYYY-MM>.json`, and refuses `/agent` (429, no
+`Retry-After`) when either limit is hit:
+
+* **Monthly llm budget:** $5 in cpu mode, $12 in gpu mode (`VQ_LLM_BUDGET_USD`). Billed time is
+  the union of each call's [start, end + idle tail], plus start-up time on each cold start
+  (cpu: no tail, 45 s start-up at $0.76/h; gpu: 15 min tail, 3 min start-up at $1.05/h).
+* **Cold starts per UTC day:** 50 in cpu mode, 1 in gpu mode (`VQ_LLM_DAILY_WAKES`). A call is a
+  cold start when no call ended within the last 15 minutes (`VQ_LLM_WARM_S`, Cloud Run's idle
+  window). Once the day's cold starts are used up, the agent works only while the llm is still
+  warm.
+
+`GET /agent/status` shows both (`budget.spent_usd`, `budget.wakes_today`, `budget.asleep`).
+Deleting the month's document resets the estimate; the real spend is still capped by the
+billing budget and the kill switch.
