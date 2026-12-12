@@ -90,7 +90,7 @@ query text.
 | Workflow | What it does |
 |---|---|
 | **Ops checks** `status` | one row per guardrail: uptime pass rate, data in the log-based metrics, traces, alert policies and channels, dashboard, budget and thresholds, kill switch, llm scaling mode |
-| **Ops checks** `coldstart` | three forced cold starts of the api: service scaling set to manual 0, back to automatic, wait 30 s, then time `/health` and the first `/search`. A run counts as cold only if the instance's uptime is no older than the first request. Takes about 5 minutes; the api is unavailable during each stop |
+| **Ops checks** `coldstart` | three forced cold starts of the api: service scaling set to manual 0 for 15 s, then back to automatic, and `/health` timed from that switch with no pause (Cloud Run may start an instance as soon as the switch lands), then the first `/search`. A run counts as cold only if the answering process started after the switch was requested. Takes about 5 minutes; the api is unavailable during each stop |
 | **Ops checks** `loadtest` | 4 minutes of Locust traffic under the per-IP limit, split into repeated queries (served from the per-instance embedding cache) and new text (encoder runs) |
 | **Ops checks** `agenteval` | the 20-question agent eval against the live api (`agent_only` runs a subset); answers are printed truncated |
 | **Service logs** | platform events and errors, the llm container's own output, and requests at or above a status code (path only), for either service over a chosen window |

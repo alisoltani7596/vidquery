@@ -3,15 +3,19 @@
 
 A deploy leaves a warm instance behind (Cloud Run starts one to check the new revision), so a
 new revision does not give a cold start. Instead each run stops every instance by switching the
-service to manual scaling with 0 instances (the same call the budget kill switch makes), switches
-back to automatic scaling, and times the first /health and /search. /health's uptime tells
-whether that request really started a fresh process (an uptime check can sneak in first); the
-instance's own startup report (model load, vector store, warm-up) comes from /health too.
+service to manual scaling with 0 instances (the same call the budget kill switch makes), then
+switches back to automatic scaling and times /health from that switch, with no wait in between:
+Cloud Run may start an instance as soon as the switch lands, before any request, so a pause
+there measures a warm instance. first_health_s is the cold start as a visitor sees it, from the
+moment the service is back until it answers. /health's uptime tells whether the answering
+process started after the switch was requested (an uptime check can sneak in first); the
+instance's own startup report (model load, vector store, warm-up) comes from /health too. The
+first /search is timed after that.
 
 Right after the switch back, some of Google's front ends still hold the old setting for a few
-seconds and answer 500 without forwarding the request (seen on the first live run: the 500s are
-absent from the service's request log). The probe waits SETTLE_S before the first request and
-retries such 500s, reporting how many it needed.
+seconds and answer 5xx without forwarding the request (absent from the service's request log).
+The probe retries those every RETRY_S, for up to RETRY_FOR_S, and counts them; the retries are
+part of first_health_s.
 
     python scripts/coldstart.py --project vidquery-demo --region us-central1 --runs 3
 
@@ -32,7 +36,8 @@ from typing import Any
 import httpx
 
 RUN_API = "https://run.googleapis.com/v2"
-SETTLE_S = 30
+RETRY_S = 2.0
+RETRY_FOR_S = 180.0
 
 
 def access_token() -> str:
@@ -65,13 +70,21 @@ def service_url(client: httpx.Client, service: str) -> str:
 
 
 def get_retrying(http: httpx.Client, url: str, **kw: Any) -> tuple[httpx.Response, int]:
-    """GET, retrying 5xx answers that never reached the service (see the module docstring)."""
-    for attempt in range(4):
-        r = http.get(url, **kw)
-        if r.status_code < 500 or attempt == 3:
-            return r.raise_for_status(), attempt
-        time.sleep(5)
-    raise AssertionError("unreachable")
+    """GET, retrying 5xx answers and dropped connections while the scaling change propagates
+    (see the module docstring). Returns the response and the number of retries."""
+    deadline = time.monotonic() + RETRY_FOR_S
+    retries = 0
+    while True:
+        try:
+            r = http.get(url, **kw)
+        except (httpx.ConnectError, httpx.RemoteProtocolError):
+            if time.monotonic() > deadline:
+                raise
+        else:
+            if r.status_code < 500 or time.monotonic() > deadline:
+                return r.raise_for_status(), retries
+        retries += 1
+        time.sleep(RETRY_S)
 
 
 def one_run(gcp: httpx.Client, http: httpx.Client, service: str, url: str) -> dict[str, Any]:
@@ -79,13 +92,13 @@ def one_run(gcp: httpx.Client, http: httpx.Client, service: str, url: str) -> di
     try:
         time.sleep(15)  # let the stopped instances go away
     finally:
+        t_request = time.perf_counter()
         set_scaling(gcp, service, {"scalingMode": "AUTOMATIC"})
-    # The scaling change reaches Google's front ends over a few seconds; until then some of them
-    # answer 500 without forwarding the request (nothing in the service's request log).
-    time.sleep(SETTLE_S)
-    t0 = time.perf_counter()
+    # No pause here: the clock starts as soon as the switch back is done.
+    t_switched = time.perf_counter()
     health_r, health_retries = get_retrying(http, f"{url}/health")
-    t_health = time.perf_counter() - t0
+    t_answered = time.perf_counter()
+    t_health = t_answered - t_switched
     health = health_r.json()
     t0 = time.perf_counter()
     search, search_retries = get_retrying(
@@ -93,12 +106,13 @@ def one_run(gcp: httpx.Client, http: httpx.Client, service: str, url: str) -> di
     )
     t_search = time.perf_counter() - t0
     return {
+        "switch_s": round(t_switched - t_request, 2),
         "first_health_s": round(t_health, 2),
         "first_search_s": round(t_search, 2),
         "search_timings_ms": search.json().get("timings_ms"),
         "retries": health_retries + search_retries,
-        # A fresh process has been up for less time than this request took.
-        "cold": health["uptime_s"] <= t_health + 2,
+        # The answering process started after the switch back was requested.
+        "cold": health["uptime_s"] <= t_answered - t_request + 1,
         "uptime_s": health["uptime_s"],
         "startup": health["startup"],
     }
