@@ -72,6 +72,7 @@ class Detections:
         for i, r in enumerate(self.rows):
             by_frame[r.video_id][round(r.t, 3)].append(i)
         self._frames = {v: {t: np.asarray(ix) for t, ix in f.items()} for v, f in by_frame.items()}
+        self._by_id = {r.id: i for i, r in enumerate(self.rows)}
         self._times = {v: np.asarray(sorted(f)) for v, f in self._frames.items()}
 
     def __len__(self) -> int:
@@ -84,6 +85,10 @@ class Detections:
     def times(self, video_id: str, t0: float, t1: float) -> np.ndarray:
         ts = self._times.get(video_id, np.zeros(0))
         return ts[(ts >= t0 - 1e-6) & (ts <= t1 + 1e-6)]
+
+    def by_id(self, row_id: int) -> int | None:
+        """The detection of a library row (a search hit's id)."""
+        return self._by_id.get(row_id)
 
     def box(self, i: int) -> Box:
         x1, y1, x2, y2 = (float(v) for v in self.boxes[i])

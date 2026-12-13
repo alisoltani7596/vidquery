@@ -22,9 +22,10 @@ cosines and centre shifts give the ranges for the gates. Then, against MOT17 gro
 (``--mot17-gt``: the ``train/`` folder of MOT17Labels.zip): a library crop is on the queried
 person when it overlaps one of the query's GroOT track boxes in the same frame with IoU >= 0.5.
 For each val query's top segment on its ground truth, the old overlay (every hit within 0.6 s of
-the playhead) and the tracker (seeded on the segment's best crop) are scored per sampled frame:
-the share of drawn boxes on the queried person, wrong-person boxes per frame, and coverage (the
-share of frames where the person was detected that show a box on them).
+the playhead) and the tracker are scored per sampled frame: the share of drawn boxes on the
+queried person, wrong-person boxes per frame, and coverage (the share of frames where the person
+was detected that show a box on them). Two ways to pick the person to follow are compared (the
+best crop, or the best whole track among the top crops), then a grid of tracker settings.
 """
 
 from __future__ import annotations
@@ -34,7 +35,6 @@ import configparser
 import itertools
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -285,87 +285,6 @@ def _scale(a: tuple[float, ...], b: tuple[float, ...]) -> float:
     return float(max(ha / hb, hb / ha))
 
 
-def tracker_section(
-    search: Searcher,
-    enc: OnnxTextEncoder,
-    det: Detections,
-    val: list[dict[str, Any]],
-    periods: dict[str, float],
-    grid: Sequence[TrackParams],
-) -> list[str]:
-    lines = [
-        "",
-        "Overlay on each val query's top segment (searched in its own video). Old: every hit "
-        "within 0.6 s of a sampled frame. New: the best crop followed with TrackParams.",
-        "",
-        "| overlay | boxes per frame | frames without a box | jumps > 0.5 h | span covered |",
-        "|---|---|---|---|---|",
-    ]
-    segs_by_q = []
-    for r in val:
-        segs = search(enc.encode([r["query"]])[0], [r["video_id"]], None)
-        if segs:
-            segs_by_q.append((r["video_id"], segs[0]))
-    old = _overlay_old(det, segs_by_q)
-    lines.append(
-        f"| old (hits near the playhead) | {old[0]:.2f} | {old[1]:.0%} | {old[2]:.0%} | – |"
-    )
-    for p in grid:
-        new = _overlay_new(det, segs_by_q, periods, p)
-        lines.append(
-            f"| track min_sim={p.min_sim} max_move={p.max_move} | 1.00 | {new[1]:.0%} "
-            f"| {new[2]:.0%} | {new[3]:.0%} |"
-        )
-    return lines
-
-
-def _overlay_old(det: Detections, segs: list[tuple[str, Any]]) -> tuple[float, float, float]:
-    counts, empty, jumps, steps = [], 0, 0, 0
-    for v, seg in segs:
-        boxed = [h for h in seg.boxes() if h.box is not None]
-        if not boxed:
-            continue
-        lo, hi = boxed[0].timestamp, boxed[-1].timestamp
-        prev: list[tuple[float, ...]] = []
-        for t in det.times(v, lo, hi):
-            near = [tuple(h.box) for h in boxed if abs(h.timestamp - t) <= 0.6]
-            counts.append(len(near))
-            empty += not near
-            if prev and near:
-                steps += 1
-                # A jump: no box on screen continues one of the previous frame's boxes.
-                jumps += min(_shift(a, b) for a in prev for b in near) > 0.5
-            prev = near
-    n = max(len(counts), 1)
-    return float(np.mean(counts)) if counts else 0.0, empty / n, jumps / max(steps, 1)
-
-
-def _overlay_new(
-    det: Detections, segs: list[tuple[str, Any]], periods: dict[str, float], p: TrackParams
-) -> tuple[float, float, float, float]:
-    empty = frames = jumps = steps = 0
-    covered: list[float] = []
-    for v, seg in segs:
-        crops = [h for h in seg.hits if h.box is not None]
-        if not crops:
-            continue
-        best = max(crops, key=lambda h: h.score)
-        seed = det.find(v, best.timestamp, best.box or [])
-        if seed is None:
-            continue
-        tr = det.track(v, seed, seg.start, seg.end, p, periods.get(v, 0.5))
-        all_t = det.times(v, seg.start, seg.end)
-        covered.append(len(tr) / max(len(all_t), 1))
-        span = det.times(v, tr[0].t, tr[-1].t)
-        have = {round(x.t, 3) for x in tr}
-        frames += len(span)
-        empty += sum(round(float(t), 3) not in have for t in span)
-        for a, b in itertools.pairwise(tr):
-            steps += 1
-            jumps += _shift(a.box, b.box) > 0.5
-    return 1.0, empty / max(frames, 1), jumps / max(steps, 1), float(np.mean(covered or [0.0]))
-
-
 class GroundTruth:
     """MOT17 ground-truth boxes per (video, frame), as fractions of the frame."""
 
@@ -401,6 +320,39 @@ class GroundTruth:
         return float(np.mean(flags)) if flags else 0.0
 
 
+Case = tuple[str, Segment, list[int], np.ndarray]  # video, segment, GT track ids, query vector
+
+
+def seed_best_crop(
+    det: Detections, seg: Segment, q: np.ndarray, p: TrackParams, period: float
+) -> int | None:
+    crops = [h for h in seg.hits if h.box is not None]
+    return det.by_id(max(crops, key=lambda h: h.score).id) if crops else None
+
+
+def seed_best_track(top: int, k: int) -> Any:
+    """Follow each of the segment's ``top`` best crops and keep the one whose track has the best
+    mean query cosine over its ``k`` best points (one high-scoring crop can be a fluke; a person
+    who matches in several frames is more likely the one described)."""
+
+    def pick(
+        det: Detections, seg: Segment, q: np.ndarray, p: TrackParams, period: float
+    ) -> int | None:
+        crops = sorted((h for h in seg.hits if h.box is not None), key=lambda h: -h.score)[:top]
+        best, best_score = None, -np.inf
+        for h in crops:
+            i = det.by_id(h.id)
+            if i is None:
+                continue
+            tr = det.track(seg.video_id, i, seg.start, seg.end, p, period)
+            sc = np.sort([float(det.vectors[x.row] @ q) for x in tr])[::-1][:k].mean()
+            if sc > best_score:
+                best, best_score = i, sc
+        return best
+
+    return pick
+
+
 def gt_section(
     search: Searcher,
     enc: OnnxTextEncoder,
@@ -409,95 +361,122 @@ def gt_section(
     val: list[dict[str, Any]],
     periods: Mapping[str, float],
 ) -> list[str]:
-    cases = []  # (video, segment, track ids, seed)
-    no_seed = wrong_seed = 0
+    cases: list[Case] = []
     for r in val:
         v = r["video_id"]
-        segs = search(enc.encode([r["query"]])[0], [v], None)
-        seg = next((s for s in segs if is_hit(s, r["ranges"], 0.0)), None)
-        crops = [h for h in seg.hits if h.box is not None] if seg else []
-        if not seg or not crops:
-            no_seed += 1
-            continue
-        best = max(crops, key=lambda h: h.score)
-        seed = det.find(v, best.timestamp, best.box or [])
-        if seed is None:
-            no_seed += 1
-            continue
-        if not gt.on(det, seed, r["track_ids"]):
-            wrong_seed += 1
-            continue
-        cases.append((v, seg, list(r["track_ids"]), seed))
+        q = enc.encode([r["query"]])[0]
+        q = q / np.linalg.norm(q)
+        seg = next((s for s in search(q, [v], None) if is_hit(s, r["ranges"], 0.0)), None)
+        if seg and any(h.box is not None for h in seg.hits):
+            cases.append((v, seg, list(r["track_ids"]), q))
 
-    def score_old() -> tuple[float, float, float]:
-        on = drawn = covered = visible = 0
-        for v, seg, tracks, _ in cases:
-            boxed = [h for h in seg.boxes() if h.box is not None]
-            ids = [det.find(v, h.timestamp, h.box or []) for h in boxed]
+    def visible(v: str, t: float, tracks: list[int]) -> bool:
+        return any(gt.on(det, int(i), tracks) for i in det.at(v, t))
+
+    def score_old(cs: list[Case]) -> tuple[float, float, float]:
+        on = drawn = covered = vis = frames = 0
+        for v, seg, tracks, _ in cs:
             hits = [
-                (h.timestamp, i is not None and gt.on(det, i, tracks))
-                for h, i in zip(boxed, ids, strict=True)
+                (h.timestamp, (i := det.by_id(h.id)) is not None and gt.on(det, i, tracks))
+                for h in seg.boxes()
+                if h.box is not None
             ]
             for t in det.times(v, seg.start, seg.end):
+                frames += 1
                 near = [ok for ht, ok in hits if abs(ht - t) <= 0.6]
                 drawn += len(near)
                 on += sum(near)
-                if any(gt.on(det, int(i), tracks) for i in det.at(v, float(t))):
-                    visible += 1
+                if visible(v, float(t), tracks):
+                    vis += 1
                     covered += any(near)
-        frames = sum(len(det.times(v, s.start, s.end)) for v, s, _, _ in cases)
-        return on / max(drawn, 1), (drawn - on) / max(frames, 1), covered / max(visible, 1)
+        return on / max(drawn, 1), (drawn - on) / max(frames, 1), covered / max(vis, 1)
 
-    def score_track(p: TrackParams) -> tuple[float, float, float, float]:
-        on = drawn = covered = visible = switches = 0
-        for v, seg, tracks, seed in cases:
-            tr = det.track(v, seed, seg.start, seg.end, p, periods.get(v, 0.5))
+    def score_track(cs: list[Case], p: TrackParams, seed_fn: Any) -> tuple[float, ...]:
+        on = drawn = covered = vis = frames = switches = seeded = 0
+        for v, seg, tracks, q in cs:
+            period = periods.get(v, 0.5)
+            seed = seed_fn(det, seg, q, p, period)
+            tr = det.track(v, seed, seg.start, seg.end, p, period) if seed is not None else []
+            seeded += seed is not None and gt.on(det, seed, tracks)
             have = {round(x.t, 3): gt.on(det, x.row, tracks) for x in tr}
             flags = [have[round(x.t, 3)] for x in tr]
             switches += sum(a and not b for a, b in itertools.pairwise(flags))
             drawn += len(tr)
             on += sum(flags)
             for t in det.times(v, seg.start, seg.end):
-                if any(gt.on(det, int(i), tracks) for i in det.at(v, float(t))):
-                    visible += 1
+                frames += 1
+                if visible(v, float(t), tracks):
+                    vis += 1
                     covered += have.get(round(float(t), 3), False)
-        frames = sum(len(det.times(v, s.start, s.end)) for v, s, _, _ in cases)
         return (
             on / max(drawn, 1),
             (drawn - on) / max(frames, 1),
-            covered / max(visible, 1),
-            switches / max(len(cases), 1),
+            covered / max(vis, 1),
+            switches / max(len(cs), 1),
+            seeded,
         )
 
     base = TrackParams()
-    sweep: list[tuple[str, TrackParams]] = [("defaults", base)]
-    sweep += [
-        (f"appearance_weight={w}", replace(base, appearance_weight=w))
-        for w in (0.0, 0.5, 2.0, 4.0, 100.0)
+    seeds = [
+        ("best crop", seed_best_crop),
+        ("best track (mean of all points)", seed_best_track(8, 1000)),
+        ("best track (mean of 3 best points)", seed_best_track(8, 3)),
     ]
-    sweep += [(f"min_sim={m}", replace(base, min_sim=m)) for m in (0.0, 0.6, 0.8, 0.85)]
-    sweep += [(f"max_move={m}", replace(base, max_move=m)) for m in (0.3, 0.8, 1.2)]
-    sweep += [(f"max_scale={m}", replace(base, max_scale=m)) for m in (1.25, 2.0)]
-    sweep += [(f"max_gap_s={m}", replace(base, max_gap_s=m)) for m in (0.5, 1.5, 2.0)]
-    old = score_old()
+    old = score_old(cases)
     lines = [
         "",
         "### Against MOT17 ground truth",
         "",
         f"Library crops matching a ground-truth box (mapping check): {gt.matched_share(det):.1%}. "
-        f"{len(cases)} val queries whose top segment on the ground truth starts from a crop of "
-        f"the queried person ({wrong_seed} start on someone else, {no_seed} have no such "
-        "segment or crop). Defaults: "
-        + ", ".join(f"{k}={getattr(base, k)}" for k in base.__slots__),
+        f"{len(cases)} val queries have a top segment on their ground truth with person crops. "
+        "Tracker settings: " + ", ".join(f"{k}={getattr(base, k)}" for k in base.__slots__),
         "",
-        "| overlay | boxes on the queried person | wrong boxes per frame | coverage "
-        "| switches away per track |",
+        "End to end, every such segment:",
+        "",
+        "| overlay | seeded on the queried person | boxes on the queried person "
+        "| wrong boxes per frame | coverage |",
         "|---|---|---|---|---|",
-        f"| old: every hit within 0.6 s | {old[0]:.1%} | {old[1]:.2f} | {old[2]:.1%} | – |",
+        f"| old: every hit within 0.6 s | – | {old[0]:.1%} | {old[1]:.2f} | {old[2]:.1%} |",
     ]
-    for name, p in sweep:
-        r = score_track(p)
-        lines.append(f"| track, {name} | {r[0]:.1%} | {r[1]:.2f} | {r[2]:.1%} | {r[3]:.2f} |")
+    for name, fn in seeds:
+        r = score_track(cases, base, fn)
+        lines.append(
+            f"| track, seed = {name} | {r[4]}/{len(cases)} | {r[0]:.1%} | {r[1]:.2f} | {r[2]:.1%} |"
+        )
+
+    good = [
+        c
+        for c in cases
+        if (i := seed_best_crop(det, c[1], c[3], base, 0.5)) is not None and gt.on(det, i, c[2])
+    ]
+    grid = [
+        TrackParams(min_sim=m, max_move=mv, max_scale=sc, max_gap_s=g, appearance_weight=w)
+        for m in (0.7, 0.85)
+        for mv in (0.2, 0.3, 0.5)
+        for sc in (1.25, 1.5)
+        for g in (0.5, 1.0)
+        for w in (1.0, 4.0)
+    ]
+    results = [(p, score_track(good, p, seed_best_crop)) for p in grid]
+    old_good = score_old(good)
+    lines += [
+        "",
+        f"Tracker settings, on the {len(good)} segments whose best crop is the queried person "
+        f"(old overlay there: {old_good[0]:.1%} on the person, {old_good[1]:.2f} wrong boxes "
+        f"per frame, {old_good[2]:.1%} coverage). Grid of {len(grid)}; the 12 with the most boxes "
+        "on the person, then the current defaults:",
+        "",
+        "| min_sim | max_move | max_scale | max_gap_s | appearance_weight | on the person "
+        "| wrong per frame | coverage | switches away |",
+        "|---|---|---|---|---|---|---|---|---|",
+    ]
+    ranked = sorted(results, key=lambda pr: (-round(pr[1][0], 3), -pr[1][2]))[:12]
+    ranked += [(base, score_track(good, base, seed_best_crop))]
+    for p, r in ranked:
+        lines.append(
+            f"| {p.min_sim} | {p.max_move} | {p.max_scale} | {p.max_gap_s} | "
+            f"{p.appearance_weight} | {r[0]:.1%} | {r[1]:.2f} | {r[2]:.1%} | {r[3]:.2f} |"
+        )
     return lines
 
 
@@ -537,7 +516,6 @@ def main() -> int:
     lines.append("")
     pair_lines, _ = pair_stats(det, periods)
     lines += pair_lines
-    lines += tracker_section(search, enc, det, val, periods, [TrackParams()])
     if gt:
         lines += gt_section(search, enc, det, gt, val, periods)
     text = "\n".join(lines) + "\n"
