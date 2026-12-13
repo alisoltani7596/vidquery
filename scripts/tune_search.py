@@ -2,7 +2,7 @@
 """Tune the search score floor and the person tracker on the library (val queries only).
 
     python scripts/tune_search.py --library DIR --text-encoder DIR \\
-        --queries data/mot17_groot_queries.jsonl --md search-tuning.md
+        --queries data/mot17_groot_queries.jsonl --mot17-gt DIR --md search-tuning.md
 
 Score floor. Raw SigLIP cosines are low even for good matches, and a search always returns the
 nearest crops, so a description of someone who is not in a video still gets results there. For
@@ -13,20 +13,28 @@ description can match someone there). Per floor, the table gives the share of po
 the share of negative searches that come back empty, and val R@k searched over the 7 MOT17
 videos as the retrieval eval does.
 
+The floor is a raw cosine. A per-query z-score (the segment score against the query's scores
+over the whole library) is compared with it by ROC AUC, positives against absent descriptions.
+
 Tracker. Crops in the same frame are different people; crops in consecutive samples that are
 each other's best overlap (IoU >= 0.5) are nearly always the same person. Their embedding
-cosines set the appearance threshold, and their centre shifts the motion gate. The tracker then
-runs from the best crop of each val query's top segment and is compared with the old overlay
-(every hit within 0.6 s of the playhead): boxes on screen per sampled frame, frames with no box
-inside the box's time span, and jumps of more than half a box height between samples.
+cosines and centre shifts give the ranges for the gates. Then, against MOT17 ground truth
+(``--mot17-gt``: the ``train/`` folder of MOT17Labels.zip): a library crop is on the queried
+person when it overlaps one of the query's GroOT track boxes in the same frame with IoU >= 0.5.
+For each val query's top segment on its ground truth, the old overlay (every hit within 0.6 s of
+the playhead) and the tracker (seeded on the segment's best crop) are scored per sampled frame:
+the share of drawn boxes on the queried person, wrong-person boxes per frame, and coverage (the
+share of frames where the person was detected that show a box on them).
 """
 
 from __future__ import annotations
 
 import argparse
+import configparser
 import itertools
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -120,13 +128,31 @@ def sample_periods(rows: Sequence[Any]) -> dict[str, float]:
     return out
 
 
+def auc(pos: Sequence[float], neg: Sequence[float]) -> float:
+    """P(a random positive scores above a random negative), ties count half."""
+    p, n = np.asarray(pos)[:, None], np.asarray(neg)[None, :]
+    return float(np.mean((p > n) + 0.5 * (p == n)))
+
+
 def floor_section(
-    search: Searcher, enc: OnnxTextEncoder, val: list[dict[str, Any]], videos: list[str]
+    search: Searcher,
+    enc: OnnxTextEncoder,
+    val: list[dict[str, Any]],
+    videos: list[str],
+    vectors: np.ndarray,
 ) -> list[str]:
     mot = sorted(v for v in videos if v.startswith("MOT17-"))
     qv = {t: enc.encode([t])[0] for t in {r["query"] for r in val} | set(ABSENT)}
     qv |= {t: enc.encode([t])[0] for t, _ in EXAMPLES}
+    lib = vectors / np.maximum(np.linalg.norm(vectors, axis=1, keepdims=True), 1e-12)
+    stats = {t: ((s := lib @ v).mean(), s.std()) for t, v in qv.items()}
+
+    def z(text: str, score: float) -> float:
+        mu, sd = stats[text]
+        return float((score - mu) / max(sd, 1e-9))
+
     pos: list[float] = []
+    pos_z: list[float] = []
     wrong_time: list[float] = []
     missing = 0
     for r in val:
@@ -135,11 +161,17 @@ def floor_section(
         bad = [s.score for s in segs if not is_hit(s, r["ranges"], 0.0)]
         if good:
             pos.append(max(good))
+            pos_z.append(z(r["query"], max(good)))
         else:
             missing += 1
         if bad:
             wrong_time.append(max(bad))
-    absent = [segs[0].score for t in ABSENT for v in videos if (segs := search(qv[t], [v], None))]
+    absent, absent_z = [], []
+    for t in ABSENT:
+        for v in videos:
+            if segs := search(qv[t], [v], None):
+                absent.append(segs[0].score)
+                absent_z.append(z(t, segs[0].score))
     commons = [
         segs[0].score
         for r in val
@@ -161,6 +193,11 @@ def floor_section(
     for text, vid in EXAMPLES:
         segs = search(qv[text], [vid], None)
         lines.append(f"* example `{text}` in {vid}: " + ", ".join(f"{s.score:.3f}" for s in segs))
+    lines += [
+        f"* ROC AUC, positives vs absent descriptions: raw cosine {auc(pos, absent):.3f}, "
+        f"per-query z-score {auc(pos_z, absent_z):.3f}",
+        f"* z-scores: positives {q(pos_z)}; absent {q(absent_z)}",
+    ]
     lines += [
         "",
         "| floor | positives kept | absent searches empty | Commons searches empty "
@@ -329,6 +366,141 @@ def _overlay_new(
     return 1.0, empty / max(frames, 1), jumps / max(steps, 1), float(np.mean(covered or [0.0]))
 
 
+class GroundTruth:
+    """MOT17 ground-truth boxes per (video, frame), as fractions of the frame."""
+
+    def __init__(self, train_dir: Path) -> None:
+        self.boxes: dict[tuple[str, int], dict[int, tuple[float, float, float, float]]] = {}
+        self.aspect: dict[str, float] = {}
+        for seq in sorted(train_dir.glob("MOT17-*-FRCNN")):
+            video = "-".join(seq.name.split("-")[:2])
+            cfg = configparser.ConfigParser()
+            cfg.read(seq / "seqinfo.ini")
+            w, h = float(cfg["Sequence"]["imWidth"]), float(cfg["Sequence"]["imHeight"])
+            self.aspect[video] = w / h
+            gt = np.loadtxt(seq / "gt" / "gt.txt", delimiter=",", ndmin=2)
+            for f, tid, x, y, bw, bh, *_ in gt:
+                box = (x / w, y / h, (x + bw) / w, (y + bh) / h)
+                self.boxes.setdefault((video, int(f)), {})[int(tid)] = box
+
+    def on(self, det: Detections, i: int, tracks: Sequence[int]) -> bool:
+        """Is detection i one of these ground-truth tracks? (library frame_index is 0-based,
+        MOT frame numbers 1-based)"""
+        r = det.rows[i]
+        gt = self.boxes.get((r.video_id, r.frame_index + 1), {})
+        return any(iou(det.box(i), gt[t]) >= 0.5 for t in tracks if t in gt)
+
+    def matched_share(self, det: Detections) -> float:
+        """Share of MOT17 library crops that overlap some ground-truth box (sanity check of the
+        frame and coordinate mapping)."""
+        flags = [
+            self.on(det, i, list(self.boxes.get((r.video_id, r.frame_index + 1), {})))
+            for i, r in enumerate(det.rows)
+            if r.video_id in self.aspect
+        ]
+        return float(np.mean(flags)) if flags else 0.0
+
+
+def gt_section(
+    search: Searcher,
+    enc: OnnxTextEncoder,
+    det: Detections,
+    gt: GroundTruth,
+    val: list[dict[str, Any]],
+    periods: Mapping[str, float],
+) -> list[str]:
+    cases = []  # (video, segment, track ids, seed)
+    no_seed = wrong_seed = 0
+    for r in val:
+        v = r["video_id"]
+        segs = search(enc.encode([r["query"]])[0], [v], None)
+        seg = next((s for s in segs if is_hit(s, r["ranges"], 0.0)), None)
+        crops = [h for h in seg.hits if h.box is not None] if seg else []
+        if not seg or not crops:
+            no_seed += 1
+            continue
+        best = max(crops, key=lambda h: h.score)
+        seed = det.find(v, best.timestamp, best.box or [])
+        if seed is None:
+            no_seed += 1
+            continue
+        if not gt.on(det, seed, r["track_ids"]):
+            wrong_seed += 1
+            continue
+        cases.append((v, seg, list(r["track_ids"]), seed))
+
+    def score_old() -> tuple[float, float, float]:
+        on = drawn = covered = visible = 0
+        for v, seg, tracks, _ in cases:
+            boxed = [h for h in seg.boxes() if h.box is not None]
+            ids = [det.find(v, h.timestamp, h.box or []) for h in boxed]
+            hits = [
+                (h.timestamp, i is not None and gt.on(det, i, tracks))
+                for h, i in zip(boxed, ids, strict=True)
+            ]
+            for t in det.times(v, seg.start, seg.end):
+                near = [ok for ht, ok in hits if abs(ht - t) <= 0.6]
+                drawn += len(near)
+                on += sum(near)
+                if any(gt.on(det, int(i), tracks) for i in det.at(v, float(t))):
+                    visible += 1
+                    covered += any(near)
+        frames = sum(len(det.times(v, s.start, s.end)) for v, s, _, _ in cases)
+        return on / max(drawn, 1), (drawn - on) / max(frames, 1), covered / max(visible, 1)
+
+    def score_track(p: TrackParams) -> tuple[float, float, float, float]:
+        on = drawn = covered = visible = switches = 0
+        for v, seg, tracks, seed in cases:
+            tr = det.track(v, seed, seg.start, seg.end, p, periods.get(v, 0.5))
+            have = {round(x.t, 3): gt.on(det, x.row, tracks) for x in tr}
+            flags = [have[round(x.t, 3)] for x in tr]
+            switches += sum(a and not b for a, b in itertools.pairwise(flags))
+            drawn += len(tr)
+            on += sum(flags)
+            for t in det.times(v, seg.start, seg.end):
+                if any(gt.on(det, int(i), tracks) for i in det.at(v, float(t))):
+                    visible += 1
+                    covered += have.get(round(float(t), 3), False)
+        frames = sum(len(det.times(v, s.start, s.end)) for v, s, _, _ in cases)
+        return (
+            on / max(drawn, 1),
+            (drawn - on) / max(frames, 1),
+            covered / max(visible, 1),
+            switches / max(len(cases), 1),
+        )
+
+    base = TrackParams()
+    sweep: list[tuple[str, TrackParams]] = [("defaults", base)]
+    sweep += [
+        (f"appearance_weight={w}", replace(base, appearance_weight=w))
+        for w in (0.0, 0.5, 2.0, 4.0, 100.0)
+    ]
+    sweep += [(f"min_sim={m}", replace(base, min_sim=m)) for m in (0.0, 0.6, 0.8, 0.85)]
+    sweep += [(f"max_move={m}", replace(base, max_move=m)) for m in (0.3, 0.8, 1.2)]
+    sweep += [(f"max_scale={m}", replace(base, max_scale=m)) for m in (1.25, 2.0)]
+    sweep += [(f"max_gap_s={m}", replace(base, max_gap_s=m)) for m in (0.5, 1.5, 2.0)]
+    old = score_old()
+    lines = [
+        "",
+        "### Against MOT17 ground truth",
+        "",
+        f"Library crops matching a ground-truth box (mapping check): {gt.matched_share(det):.1%}. "
+        f"{len(cases)} val queries whose top segment on the ground truth starts from a crop of "
+        f"the queried person ({wrong_seed} start on someone else, {no_seed} have no such "
+        "segment or crop). Defaults: "
+        + ", ".join(f"{k}={getattr(base, k)}" for k in base.__slots__),
+        "",
+        "| overlay | boxes on the queried person | wrong boxes per frame | coverage "
+        "| switches away per track |",
+        "|---|---|---|---|---|",
+        f"| old: every hit within 0.6 s | {old[0]:.1%} | {old[1]:.2f} | {old[2]:.1%} | – |",
+    ]
+    for name, p in sweep:
+        r = score_track(p)
+        lines.append(f"| track, {name} | {r[0]:.1%} | {r[1]:.2f} | {r[2]:.1%} | {r[3]:.2f} |")
+    return lines
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--library", type=Path, required=True, help="dir with embeddings.parquet")
@@ -336,6 +508,8 @@ def main() -> int:
     ap.add_argument("--queries", type=Path, required=True)
     ap.add_argument("--md", type=Path, required=True)
     ap.add_argument("--threads", type=int, default=4)
+    ap.add_argument("--mot17-gt", type=Path, help="train/ folder of MOT17Labels.zip")
+    ap.add_argument("--manifest", type=Path, help="library manifest.json (frame sizes)")
     args = ap.parse_args()
 
     rows, vectors = read_parquet(args.library / "embeddings.parquet")
@@ -346,20 +520,26 @@ def main() -> int:
     enc = OnnxTextEncoder(args.text_encoder, args.threads)
     val = load_val(args.queries)
     videos = sorted(periods)
-    det = Detections(*store.crops())
+    aspect: dict[str, float] = {}
+    if args.manifest:
+        for v in json.loads(args.manifest.read_text(encoding="utf-8"))["videos"]:
+            if v.get("source_size"):
+                aspect[v["video_id"]] = v["source_size"][0] / v["source_size"][1]
+    gt = GroundTruth(args.mot17_gt) if args.mot17_gt else None
+    if gt:
+        aspect = {**gt.aspect, **aspect}
+    det = Detections(*store.crops(), aspect=aspect)
 
     lines = ["# Search tuning: score floor and person tracker", ""]
     lines += [f"{len(rows)} rows, {len(det)} person crops, {len(videos)} videos.", ""]
-    lines += floor_section(search, enc, val, videos)
+    lines += [f"Frame aspect ratios known for {len(aspect)} videos.", ""]
+    lines += floor_section(search, enc, val, videos, vectors)
     lines.append("")
     pair_lines, _ = pair_stats(det, periods)
     lines += pair_lines
-    grid = [
-        TrackParams(min_sim=s, max_move=m)
-        for s in (0.6, 0.7, 0.75, 0.8, 0.85)
-        for m in (0.4, 0.6, 0.9)
-    ]
-    lines += tracker_section(search, enc, det, val, periods, grid)
+    lines += tracker_section(search, enc, det, val, periods, [TrackParams()])
+    if gt:
+        lines += gt_section(search, enc, det, gt, val, periods)
     text = "\n".join(lines) + "\n"
     args.md.write_text(text, encoding="utf-8")
     print(text)

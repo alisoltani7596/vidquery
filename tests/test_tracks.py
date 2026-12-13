@@ -90,3 +90,19 @@ def test_find_and_smooth() -> None:
     assert max(inner) - min(inner) < 0.04 * 0.6  # the wobble shrinks
     lone = smooth(wobble[:2], [0.0, 5.0], 0.75)  # far apart in time: left as they are
     assert lone == wobble[:2]
+
+
+def test_motion_gate_measures_shifts_in_pixels_not_frame_fractions() -> None:
+    a = unit(np.random.default_rng(5).normal(size=DIM))
+    # 0.12 of the width per sample at height 0.3: 0.4 box heights in fractions, but 0.71 on a
+    # 16:9 frame, where the width fraction is 1.78x longer in pixels.
+    rows = [
+        Row(0, "v", 0.0, 0, "crop", (0.30, 0.35, 0.40, 0.65), 0.9),
+        Row(1, "v", 0.5, 15, "crop", (0.42, 0.35, 0.52, 0.65), 0.9),
+    ]
+    vecs = np.stack([a, a])
+    square = Detections(rows, vecs)
+    wide = Detections(rows, vecs, aspect={"v": 16 / 9})
+    p = TrackParams(max_move=0.5)
+    assert len(square.track("v", 0, 0.0, 0.5, p)) == 2
+    assert len(wide.track("v", 0, 0.0, 0.5, p)) == 1

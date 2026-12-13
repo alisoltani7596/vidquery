@@ -3,16 +3,19 @@
 Search hits are the person crops that matched the text, sampled at 2 fps, and the crops near a
 moment are often several different people. Drawing every hit near the playhead makes the box
 jump between people and blink on and off. Instead, the segment's best crop is the seed, and its
-person is followed through the segment's sampled frames: at each frame, among the detections
-that moved a plausible distance and kept a plausible size, the one whose SigLIP crop embedding is
-closest to the seed's is taken, if it is close enough. The coordinates are then smoothed over
-neighbouring samples; the player interpolates between them.
+person is followed through the segment's sampled frames. At each frame, the candidates are the
+detections that moved a plausible distance, kept a plausible size and look like the person (SigLIP
+crop cosine to the seed or to the last match). The nearest one wins, with appearance as the
+tie-breaker when people cross: cost = shift + appearance_weight * (1 - cosine). Shifts are in box
+heights, with x scaled by the frame's aspect ratio so both axes are in the same unit. The
+coordinates are then smoothed over neighbouring samples; the player interpolates between them.
+The defaults come from scripts/tune_search.py (MOT17 ground-truth identities, val queries).
 """
 
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -32,10 +35,11 @@ class TrackPoint:
 
 @dataclass(frozen=True, slots=True)
 class TrackParams:
-    min_sim: float = 0.75  # cosine between a crop and the seed crop to count as the same person
-    max_move: float = 0.6  # centre shift per sample period, in box heights
-    max_scale: float = 1.5  # box height may grow or shrink by this factor per step
+    min_sim: float = 0.7  # crop cosine to the seed or the last match, to be a candidate at all
+    max_move: float = 0.5  # centre shift per sample period, in box heights
+    max_scale: float = 1.5  # box height may grow or shrink by this factor per sample period
     max_gap_s: float = 1.0  # stop after this long without a match
+    appearance_weight: float = 1.0  # cost = shift + appearance_weight * (1 - cosine)
 
 
 def iou(a: Box, b: Box) -> float:
@@ -47,15 +51,23 @@ def iou(a: Box, b: Box) -> float:
 
 
 class Detections:
-    """Every person crop in the library (box, time, embedding), grouped by video and frame."""
+    """Every person crop in the library (box, time, embedding), grouped by video and frame.
 
-    def __init__(self, rows: Sequence[Row], vectors: np.ndarray) -> None:
+    ``aspect`` maps video ids to width / height. Boxes are fractions of the frame, so without it
+    a horizontal move of 0.1 counts the same as a vertical one, which on 16:9 video is 1.8x
+    shorter in pixels."""
+
+    def __init__(
+        self, rows: Sequence[Row], vectors: np.ndarray, aspect: Mapping[str, float] | None = None
+    ) -> None:
         keep = [i for i, r in enumerate(rows) if r.kind == "crop" and r.box is not None]
         self.rows = [rows[i] for i in keep]
         vec = np.asarray(vectors, dtype=np.float32)[keep]
         norms = np.linalg.norm(vec, axis=1, keepdims=True)
         self.vectors = vec / np.maximum(norms, 1e-12)
         self.boxes = np.asarray([r.box for r in self.rows], dtype=np.float64).reshape(-1, 4)
+        ar = np.asarray([(aspect or {}).get(r.video_id, 1.0) for r in self.rows])
+        self._geo = self.boxes * np.stack([ar, np.ones_like(ar), ar, np.ones_like(ar)], axis=1)
         by_frame: dict[str, dict[float, list[int]]] = defaultdict(lambda: defaultdict(list))
         for i, r in enumerate(self.rows):
             by_frame[r.video_id][round(r.t, 3)].append(i)
@@ -99,7 +111,6 @@ class Detections:
         """The seed detection's person in every sampled frame of [t0, t1] where it is found,
         in time order, with smoothed boxes."""
         p = params or TrackParams()
-        ref = self.vectors[seed]
         seed_t = self.rows[seed].t
         times = self.times(video_id, t0, t1)
         found = {seed: seed_t}
@@ -114,7 +125,7 @@ class Detections:
                 if abs(t - prev_t) > p.max_gap_s + 1e-6:
                     break
                 nxt = self._step(
-                    video_id, float(t), prev, abs(t - prev_t) / sample_period_s, ref, p
+                    video_id, float(t), seed, prev, abs(t - prev_t) / sample_period_s, p
                 )
                 if nxt is not None:
                     prev, prev_t = nxt, float(t)
@@ -129,26 +140,28 @@ class Detections:
         ]
 
     def _step(
-        self, video_id: str, t: float, prev: int, periods: float, ref: np.ndarray, p: TrackParams
+        self, video_id: str, t: float, seed: int, prev: int, periods: float, p: TrackParams
     ) -> int | None:
         cands = self.at(video_id, t)
         if not len(cands):
             return None
-        pb = self.boxes[prev]
-        ph = pb[3] - pb[1]
-        pc = np.array([(pb[0] + pb[2]) / 2, (pb[1] + pb[3]) / 2])
-        cb = self.boxes[cands]
-        ch = cb[:, 3] - cb[:, 1]
-        cc = np.stack([(cb[:, 0] + cb[:, 2]) / 2, (cb[:, 1] + cb[:, 3]) / 2], axis=1)
-        moved = np.linalg.norm(cc - pc, axis=1) / max(ph, 1e-6)
-        scale = np.maximum(ch / max(ph, 1e-6), max(ph, 1e-6) / np.maximum(ch, 1e-6))
-        ok = (moved <= p.max_move * max(periods, 1.0)) & (scale <= p.max_scale ** max(periods, 1.0))
+        pb = self._geo[prev]
+        ph = max(pb[3] - pb[1], 1e-6)
+        cb = self._geo[cands]
+        ch = np.maximum(cb[:, 3] - cb[:, 1], 1e-6)
+        dx = (cb[:, 0] + cb[:, 2] - pb[0] - pb[2]) / 2
+        dy = (cb[:, 1] + cb[:, 3] - pb[1] - pb[3]) / 2
+        shift = np.hypot(dx, dy) / ph
+        scale = np.maximum(ch / ph, ph / ch)
+        sims = np.maximum(
+            self.vectors[cands] @ self.vectors[seed], self.vectors[cands] @ self.vectors[prev]
+        )
+        n = max(periods, 1.0)
+        ok = (shift <= p.max_move * n) & (scale <= p.max_scale**n) & (sims >= p.min_sim)
         if not ok.any():
             return None
-        sims = self.vectors[cands] @ ref
-        sims[~ok] = -1.0
-        best = int(np.argmax(sims))
-        return int(cands[best]) if sims[best] >= p.min_sim else None
+        cost = np.where(ok, shift + p.appearance_weight * (1.0 - sims), np.inf)
+        return int(cands[int(np.argmin(cost))])
 
 
 def smooth(boxes: Sequence[Box], times: Sequence[float], max_dt: float) -> list[Box]:
