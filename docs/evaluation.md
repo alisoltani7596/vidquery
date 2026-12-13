@@ -111,3 +111,7 @@ shows the query, segment and `vlm=` (the verifier's p(yes)), and boxes mark the 
 
 The frames come from MOT17 (MOTChallenge, CC BY-NC-SA 3.0), so these GIFs are CC BY-NC-SA 3.0
 too.
+
+## Search settings of the live demo
+
+The demo service adds two settings on top of the frozen ones, also tuned on the val split only: a cosine floor below which a search returns nothing, and the tracker that keeps the player's box on one person. Both are scored against MOT17 ground truth in [`results/search-tuning.md`](../results/search-tuning.md).

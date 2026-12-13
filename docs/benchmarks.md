@@ -1,5 +1,11 @@
 # Backends, benchmarks and parity
 
+## Export and parity
+
+The detector and the encoders run behind one `InferenceBackend` interface (numpy in, numpy out;
+pre- and post-processing live in `models/`), so every backend is checked against the same
+PyTorch FP32 reference.
+
 | Path | Command | Details |
 |---|---|---|
 | torch → ONNX | `scripts/export_onnx.py` | dynamic batch; dynamo exporter (opset 18) or TorchScript (opset 17); Ultralytics' exporter for YOLO |
