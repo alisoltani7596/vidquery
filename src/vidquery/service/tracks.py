@@ -35,11 +35,16 @@ class TrackPoint:
 
 @dataclass(frozen=True, slots=True)
 class TrackParams:
-    min_sim: float = 0.7  # crop cosine to the seed or the last match, to be a candidate at all
-    max_move: float = 0.5  # centre shift per sample period, in box heights
-    max_scale: float = 1.5  # box height may grow or shrink by this factor per sample period
-    max_gap_s: float = 1.0  # stop after this long without a match
-    appearance_weight: float = 1.0  # cost = shift + appearance_weight * (1 - cosine)
+    """Defaults from scripts/tune_search.py (results/search-tuning.md): on val segments whose best
+    crop is the queried person, 98% of the boxes stay on that person (MOT17 ground truth) and
+    the box is shown in 60% of the frames where the person was detected. Looser settings show it
+    more often but drift onto neighbours; not bridging a missed detection matters most."""
+
+    min_sim: float = 0.85  # crop cosine to the seed or the last match, to be a candidate at all
+    max_move: float = 0.3  # centre shift per sample period, in box heights
+    max_scale: float = 1.25  # box height may grow or shrink by this factor per sample period
+    max_gap_s: float = 0.5  # stop at the first sampled frame without a match
+    appearance_weight: float = 4.0  # cost = shift + appearance_weight * (1 - cosine)
 
 
 def iou(a: Box, b: Box) -> float:

@@ -57,7 +57,8 @@ def test_stops_after_a_long_gap_and_bridges_a_short_one() -> None:
     a = unit(np.random.default_rng(2).normal(size=DIM))
     short = [(0.3, 0.4), (0.32, 0.4), None, (0.36, 0.4), (0.38, 0.4)]
     det, idx = scene({"A": (a, short)})
-    assert len(det.track("v", idx[("A", 0)], 0.0, 2.0)) == 4
+    assert len(det.track("v", idx[("A", 0)], 0.0, 2.0, TrackParams(max_gap_s=1.0))) == 4
+    assert len(det.track("v", idx[("A", 0)], 0.0, 2.0)) == 2  # the default stops at a miss
     long = [(0.3, 0.4), (0.32, 0.4), None, None, None, (0.4, 0.4)]
     det, idx = scene({"A": (a, long)})
     assert len(det.track("v", idx[("A", 0)], 0.0, 2.5, TrackParams(max_gap_s=1.0))) == 2
@@ -75,7 +76,7 @@ def test_does_not_jump_to_another_person_in_the_same_place() -> None:
 def test_rejects_implausible_moves_and_stays_inside_the_segment() -> None:
     a = unit(np.random.default_rng(4).normal(size=DIM))
     det, idx = scene({"A": (a, [(0.2, 0.3), (0.21, 0.3), (0.8, 0.3), (0.22, 0.3)])})
-    tr = det.track("v", idx[("A", 1)], 0.5, 1.5, TrackParams(max_move=0.6))
+    tr = det.track("v", idx[("A", 1)], 0.5, 1.5, TrackParams(max_move=0.6, max_gap_s=1.0))
     assert [p.t for p in tr] == [0.5, 1.5]  # 0.0 is outside [t0, t1]; the jump at 1.0 is not A
 
 

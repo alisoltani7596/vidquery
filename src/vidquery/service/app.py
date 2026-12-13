@@ -83,7 +83,9 @@ def build_components(settings: ServiceSettings) -> Components:
     )
     t_store = time.perf_counter() - t0
 
-    engine = SearchEngine(settings, encoder, store, catalog)
+    t0 = time.perf_counter()
+    engine = SearchEngine(settings, encoder, store, catalog)  # loads every crop for the tracker
+    t_engine = time.perf_counter() - t0
     llm = None
     if settings.llm_url:
         from vidquery.service.llm import LLMClient
@@ -102,8 +104,9 @@ def build_components(settings: ServiceSettings) -> Components:
         "text_encoder": enc_info,
         "text_encoder_total_s": round(t_encoder, 2),
         "vector_store_s": round(t_store, 2),
+        "detections_s": round(t_engine, 2),
         "warmup_s": round(t_warm, 2),
-        "store": {"backend": store.name, "rows": len(store)},
+        "store": {"backend": store.name, "rows": len(store), "crops": len(engine.detections)},
     }
     return Components(catalog=catalog, engine=engine, startup=startup, llm=llm, frames=frames)
 

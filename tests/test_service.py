@@ -66,17 +66,31 @@ def test_search_finds_planted_segments(client: TestClient) -> None:
         assert top["thumbnail_url"].endswith(f"{top['best_frame_index']:06d}.jpg")
         assert top["boxes"] and all(len(b["box"]) == 4 for b in top["boxes"])
         assert top["caption"].startswith(vid) and top["license"] == "CC BY 4.0"
-        assert set(body["timings_ms"]) == {"encode_text", "vector_search", "merge"}
+        assert set(body["timings_ms"]) == {"encode_text", "vector_search", "merge", "track"}
+        # One box per sampled frame of the planted person (2 fps), in time order, inside the
+        # segment, never a random crop in the same place.
+        assert [b["t"] for b in top["boxes"]] == [
+            t / 2 for t in range(int(t0 * 2), int(t1 * 2) + 1)
+        ]
+        assert all(top["start"] <= b["t"] <= top["end"] and b["score"] > 0.9 for b in top["boxes"])
     r = client.get("/search", params={"q": "red jacket", "video_id": "vid-b"})
     assert all(s["video_id"] == "vid-b" for s in r.json()["segments"])
     assert client.get("/search", params={"q": "x", "video_id": "nope"}).status_code == 404
     assert client.get("/search", params={"q": "a" * 400}).status_code == 422
 
 
+def test_score_floor_returns_nothing_rather_than_the_nearest_rows(bundle: Path) -> None:
+    s = settings_for(bundle, min_score=1.5)  # above any cosine
+    with TestClient(create_app(s, build_components(s))) as c:
+        body = c.get("/search", params={"q": "red jacket"}).json()
+    assert body["segments"] == [] and body["min_score"] == 1.5
+    assert 0.9 < body["best_score"] <= 1.0  # how close it came, for the empty-state message
+
+
 def test_health_videos_locate_media_metrics(client: TestClient) -> None:
     h = client.get("/health").json()
     assert h["status"] == "ok" and h["videos"] == 2
-    assert h["startup"]["store"] == {"backend": "faiss", "rows": 64}
+    assert h["startup"]["store"] == {"backend": "faiss", "rows": 64, "crops": 32}
     assert h["startup"]["text_encoder"]["load_s"] >= 0
     vids = client.get("/videos").json()
     assert [v["video_id"] for v in vids] == ["vid-a", "vid-b"]

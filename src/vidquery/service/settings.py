@@ -34,6 +34,11 @@ class ServiceSettings(BaseModel):
     top_k: int = 100
     merge_gap_s: float = 3.0
     score_margin: float | None = 0.05
+    min_score: float | None = Field(
+        0.095,
+        description="Cosine floor: below it a search returns nothing rather than the nearest "
+        "crops (scripts/tune_search.py on val: results/search-tuning.md).",
+    )
     max_segments: int = 10
     max_query_chars: int = 300
 

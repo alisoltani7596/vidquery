@@ -47,7 +47,8 @@ and best_box mark the strongest match). Captions describe the whole scene, not i
 people, so never conclude that someone is absent because a caption does not mention them. \
 Give the first segment as the most likely moment and the next one or two as other \
 candidates, and say that matches are approximate. Each segment has a cite field: copy it \
-exactly into the answer, square brackets included.
+exactly into the answer, square brackets included. No segments means no confident match: \
+say that nobody matching the description was found, and do not guess.
 6. Keep answers short: a few sentences, plain text."""
 
 REFUSAL = (
@@ -280,6 +281,12 @@ class Agent:
                     "cite": f"[{s.video_id} {s.start:g}-{s.end:g} s]",
                 }
             )
+        if not out:
+            return {
+                "query": query,
+                "segments": [],
+                "note": f"no confident match (best score {res.best_score}, floor {res.min_score})",
+            }
         return {"query": query, "segments": out}
 
     def tool_get_segment(self, video_id: str, t0: float, t1: float) -> dict[str, Any]:

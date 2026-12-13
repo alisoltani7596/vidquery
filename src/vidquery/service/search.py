@@ -2,7 +2,10 @@
 
 Same steps and settings as the retrieval eval (``VidQuery.query`` with results/eval-params.yaml):
 exact top-``top_k`` over frames and crops, drop hits more than ``score_margin`` below the best,
-merge hits closer than ``merge_gap_s`` into segments padded by half a sampling period.
+merge hits closer than ``merge_gap_s`` into segments padded by half a sampling period. On top of
+that, the service drops hits under ``min_score``, so a description of someone who is not there
+returns nothing instead of the nearest crops, and each segment's ``boxes`` follow the person of
+its best crop (``tracks.py``) instead of listing every hit.
 """
 
 from __future__ import annotations
@@ -18,6 +21,7 @@ from pydantic import BaseModel, Field
 from vidquery.segments import filter_hits, merge_hits
 from vidquery.service.catalog import Catalog
 from vidquery.service.settings import ServiceSettings
+from vidquery.service.tracks import Detections, TrackParams
 from vidquery.service.vectorstore import Row, VectorStore
 from vidquery.types import Hit
 
@@ -30,7 +34,7 @@ class BoxOut(BaseModel):
     t: float
     frame_index: int
     box: list[float] = Field(description="x1, y1, x2, y2 as fractions of the frame size")
-    score: float
+    score: float = Field(description="Cosine between the query and this crop")
 
 
 class SegmentOut(BaseModel):
@@ -49,7 +53,11 @@ class SegmentOut(BaseModel):
     clip_url: str
     video_url: str
     license: str
-    boxes: list[BoxOut] = Field(default_factory=list)
+    boxes: list[BoxOut] = Field(
+        default_factory=list,
+        description="The best crop's person in each sampled frame of the segment where it was "
+        "found, smoothed; interpolate between them for playback",
+    )
 
 
 class SearchResult(BaseModel):
@@ -57,6 +65,10 @@ class SearchResult(BaseModel):
     segments: list[SegmentOut]
     timings_ms: dict[str, float]
     store: str
+    min_score: float | None = Field(None, description="The cosine floor that was applied")
+    best_score: float | None = Field(
+        None, description="Best cosine before the floor (shows how close an empty search came)"
+    )
 
 
 def to_hit(row: Row, score: float) -> Hit:
@@ -84,6 +96,13 @@ class SearchEngine:
         self.encoder = encoder
         self.store = store
         self.catalog = catalog
+        aspect = {
+            v: info.source_size[0] / info.source_size[1]
+            for v, info in catalog.videos.items()
+            if info.source_size
+        }
+        self.detections = Detections(*store.crops(), aspect=aspect)
+        self.track_params = TrackParams()
         # Text embeddings per instance: the example queries and repeated searches skip the
         # encoder (~0.6 s on Cloud Run's 2 vCPU).
         self._cached = functools.lru_cache(maxsize=settings.query_cache_size)(self._encode_one)
@@ -125,30 +144,55 @@ class SearchEngine:
         t0 = time.perf_counter()
         with span("search.vector_search"):
             found = self.store.search(qvec, s.top_k, video_ids)
-        hits = filter_hits([to_hit(r, sc) for r, sc in found], s.score_margin, None)
+        all_hits = [to_hit(r, sc) for r, sc in found]
+        hits = filter_hits(all_hits, s.score_margin, s.min_score)
         timings["vector_search"] = (time.perf_counter() - t0) * 1000
 
         t0 = time.perf_counter()
         pad = {v: 0.5 / info.sample_fps for v, info in self.catalog.videos.items()}
         segments = merge_hits(hits, s.merge_gap_s, pad)[: max_segments or s.max_segments]
-        out = [self._segment_out(seg) for seg in segments]
         timings["merge"] = (time.perf_counter() - t0) * 1000
+        t0 = time.perf_counter()
+        with span("search.track"):
+            out = [self._segment_out(seg, qvec) for seg in segments]
+        timings["track"] = (time.perf_counter() - t0) * 1000
         return SearchResult(
             query=text,
             segments=out,
             timings_ms={k: round(v, 2) for k, v in timings.items()},
             store=self.store.name,
+            min_score=s.min_score,
+            best_score=round(max(h.score for h in all_hits), 4) if all_hits else None,
         )
 
-    def _segment_out(self, seg: Any) -> SegmentOut:
+    def track(self, seg: Any, qvec: np.ndarray) -> list[BoxOut]:
+        """The person of the segment's best crop, followed through the segment."""
+        crops = [h for h in seg.hits if h.box is not None]
+        if not crops:
+            return []
+        det = self.detections
+        seed = det.by_id(max(crops, key=lambda h: h.score).id)
+        if seed is None:
+            return []
+        info = self.catalog.videos.get(seg.video_id)
+        period = 1.0 / info.sample_fps if info else 0.5
+        points = det.track(seg.video_id, seed, seg.start, seg.end, self.track_params, period)
+        q = np.asarray(qvec, dtype=np.float32)
+        q = q / max(float(np.linalg.norm(q)), 1e-12)
+        return [
+            BoxOut(
+                t=round(p.t, 3),
+                frame_index=p.frame_index,
+                box=[round(v, 4) for v in p.box],
+                score=round(float(det.vectors[p.row] @ q), 4),
+            )
+            for p in points
+        ]
+
+    def _segment_out(self, seg: Any, qvec: np.ndarray) -> SegmentOut:
         cat = self.catalog
         best = seg.best_hit
         info = cat.videos.get(seg.video_id)
-        boxes = [
-            BoxOut(t=h.timestamp, frame_index=h.frame_idx, box=list(h.box), score=round(h.score, 4))
-            for h in seg.boxes()
-            if h.box is not None
-        ][:40]
         return SegmentOut(
             video_id=seg.video_id,
             title=info.title if info else seg.video_id,
@@ -165,5 +209,5 @@ class SearchEngine:
             clip_url=cat.clip_url(seg.video_id, seg.start, seg.end),
             video_url=cat.video_url(seg.video_id),
             license=info.license if info else "",
-            boxes=boxes,
+            boxes=self.track(seg, qvec),
         )
