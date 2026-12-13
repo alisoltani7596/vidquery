@@ -236,5 +236,6 @@ def test_publish_library(bundle: Path, tmp_path: Path) -> None:
 def test_index_page(client: TestClient) -> None:
     r = client.get("/")
     assert r.status_code == 200 and r.headers["content-type"].startswith("text/html")
-    assert "/agent/stream" in r.text and "GPU warming up" in r.text and "Responsible use" in r.text
+    assert "/agent/stream" in r.text and "Model warming up" in r.text
+    assert "Responsible use" in r.text
     assert r.headers["x-content-type-options"] == "nosniff"

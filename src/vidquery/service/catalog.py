@@ -6,6 +6,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+import re
 import tarfile
 import threading
 from bisect import bisect_left
@@ -15,6 +16,12 @@ from typing import Any
 from vidquery.service import storage
 
 log = logging.getLogger(__name__)
+
+
+def display_title(title: str) -> str:
+    """Commons titles are file names: drop the "File:" prefix and the extension. (The credit
+    line keeps the full file name, as the licence asks.)"""
+    return re.sub(r"\.(ogv|webm|mp4|mov|mkv)$", "", title.removeprefix("File:"), flags=re.I)
 
 
 @dataclass
@@ -59,7 +66,7 @@ class Catalog:
             size = v.get("source_size")
             self.videos[v["video_id"]] = VideoInfo(
                 video_id=v["video_id"],
-                title=v.get("title") or v["video_id"],
+                title=display_title(v.get("title") or v["video_id"]),
                 source=v.get("source", ""),
                 page=v.get("page", ""),
                 license=v.get("license", ""),
