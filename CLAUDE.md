@@ -10,7 +10,8 @@ sample frames → YOLO person detection → SigLIP 2 embeddings of frames and pe
 text query → merge hits into time segments with boxes → optional VLM yes/no verification through
 vLLM's OpenAI-compatible API. The detector and image encoder (and the text encoder) run on
 **pytorch / onnxruntime / tensorrt** behind one `InferenceBackend` interface. Export, parity,
-benchmark and eval tooling are part of the deliverable, as are the README tables they fill.
+benchmark and eval tooling are part of the deliverable, as are the tables they fill (README
+summary, details in `docs/`).
 
 Model choices (checked October 2026; re-check before big runs):
 - Detector: `yolo26s.pt` (Ultralytics YOLO26-S, NMS-free head → `[B, 300, 6]`). `yolo11s.pt` (dense
@@ -136,9 +137,10 @@ Nothing below has run on a GPU yet. Verify these first, in order, and fix what b
 8. **NVML memory.** `GpuMemoryMonitor` uses per-process NVML accounting and falls back to
    device-wide usage, which is fine on an exclusive GPU but not on shared/MIG GPUs.
 
-Done on Fir (2026-11-07 and 2026-11-30): the README tables come from `results/benchmark.md`,
+Done on Fir (2026-11-07 and 2026-11-30): the tables in `docs/benchmarks.md`, `docs/evaluation.md`
+and `docs/geolocation.md` (and the README's results summary) come from `results/benchmark.md`,
 `results/parity.md`, `results/eval.md` and `results/geo-*.md`, with versions under "Versions used
-for the reported results". After a rerun, update both; the eval's test split is scored once
+for the reported results" in `docs/benchmarks.md`. After a rerun, update both; the eval's test split is scored once
 (`scripts/tune_retrieval.py test` refuses to overwrite `results/eval.md`).
 
 Library bundle (2026-11-30): `sbatch slurm/library.sbatch` builds `$SCRATCH/vidquery/library/vidquery-library.tar.zst` (never committed) and `results/library.md`; `STAGES="manifest pack"` re-runs only the cheap stages. It reads the eval index read-only and ingests the Commons videos into `library/work/`.
@@ -147,7 +149,7 @@ Library bundle (2026-11-30): `sbatch slurm/library.sbatch` builds `$SCRATCH/vidq
 
 - Coarse by design: every reported position goes through `geo.geometry.coarsen` (decimals match
   the radius, radius widened by the rounding shift, floor `geo.min_radius_km` = 25). Don't add
-  outputs that bypass it, and keep the responsible-use note in the README and in `notice`.
+  outputs that bypass it, and keep the responsible-use note in `docs/geolocation.md`, the README and `notice`.
 - The VLM opinion is shown next to the GeoCLIP estimate, never fused into it.
 - Benchmark protocol: tune only on OSV-5M val (`scripts/geo_eval.py tune`), freeze
   `results/geo-params.yaml`, run `test` once (it refuses to overwrite `geo-eval.md`).
