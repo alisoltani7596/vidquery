@@ -49,6 +49,10 @@ class VectorStore(Protocol):
 
     def __len__(self) -> int: ...
 
+    def crops(self) -> tuple[list[Row], np.ndarray]:
+        """Every person-crop row with its vector (for following a person through a segment)."""
+        ...
+
 
 def _row(rec: dict[str, Any]) -> Row:
     box = rec.get("box")
@@ -109,6 +113,10 @@ class InMemoryStore:
     def __len__(self) -> int:
         return len(self.rows)
 
+    def crops(self) -> tuple[list[Row], np.ndarray]:
+        idx = [i for i, r in enumerate(self.rows) if r.kind == "crop"]
+        return [self.rows[i] for i in idx], self.vectors[idx]
+
     def search(
         self, query: np.ndarray, k: int, video_ids: Sequence[str] | None = None
     ) -> list[tuple[Row, float]]:
@@ -146,6 +154,14 @@ class LanceStore:
 
     def __len__(self) -> int:
         return self._n
+
+    def crops(self) -> tuple[list[Row], np.ndarray]:
+        res = self.table.search().where("kind = 'crop'").select([*COLUMNS, "vector"])
+        data = res.limit(self._n).to_arrow()
+        vec = data.column("vector").combine_chunks()
+        flat = np.asarray(vec.flatten().to_numpy(zero_copy_only=False), dtype=np.float32)
+        rows = [_row(r) for r in data.select(list(COLUMNS)).to_pylist()]
+        return rows, flat.reshape(len(rows), -1)
 
     def search(
         self, query: np.ndarray, k: int, video_ids: Sequence[str] | None = None

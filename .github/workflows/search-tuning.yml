@@ -1,0 +1,52 @@
+name: Search tuning
+
+# Runs scripts/tune_search.py on the library in the private bucket with the deployed text
+# encoder: the score floor (val queries vs. absent descriptions) and the person tracker's
+# thresholds (crop-embedding cosines, motion). Read-only; prints aggregates and the eval
+# queries' texts only.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+defaults:
+  run:
+    shell: bash  # -eo pipefail: a failing command piped into tee fails the step
+
+jobs:
+  tune:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Load deploy config
+        run: |
+          bash infra/load-config.sh
+          echo "W=$RUNNER_TEMP/tune" >> "$GITHUB_ENV"
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ env.GCP_WIF_PROVIDER }}
+          service_account: ${{ env.GCP_DEPLOY_SA }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install the api's dependencies
+        run: |
+          pip install -r docker/requirements-api.txt
+          pip install --no-deps .
+      - name: Fetch the embeddings and the deployed text encoder
+        run: |
+          src=$(gcloud storage ls "gs://$LIBRARY_BUCKET/library/**embeddings.parquet" | sed -n 1p)
+          mkdir -p "$W/library" "$W/text_encoder"
+          gcloud storage cp "$src" "$W/library/"
+          gcloud storage cp --recursive \
+            "gs://$LIBRARY_BUCKET/models/text-encoder/$TEXT_ENCODER_VARIANT/*" "$W/text_encoder/"
+          du -sh "$W/library" "$W/text_encoder"
+      - name: Tune
+        run: |
+          python scripts/tune_search.py --library "$W/library" --text-encoder "$W/text_encoder" \
+            --queries data/mot17_groot_queries.jsonl --md "$W/search-tuning.md"
+          cat "$W/search-tuning.md" >> "$GITHUB_STEP_SUMMARY"

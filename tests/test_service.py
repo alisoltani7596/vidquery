@@ -128,6 +128,12 @@ def test_lancedb_matches_faiss(bundle: Path, tmp_path: Path) -> None:
         assert [r.id for r, _ in filt] == [r.id for r, _ in mem.search(q, 5, ["vid-b"])]
     with pytest.raises(ValueError):
         lance.search(q, 5, ["x'; drop table"])
+    # Both stores hand over the same person crops (with vectors) for the tracker.
+    (mr, mv), (lr, lv) = mem.crops(), lance.crops()
+    assert len(mr) == len(lr) == 32 and all(r.kind == "crop" for r in lr)
+    order = np.argsort([r.id for r in lr])
+    assert [r.id for r in mr] == [lr[i].id for i in order]
+    assert np.allclose(mv, lv[order], atol=1e-6)
     s = settings_for(bundle, vector_backend="lancedb", lancedb_uri=str(tmp_path / "ldb"))
     with TestClient(create_app(s, build_components(s))) as c:
         top = c.get("/search", params={"q": "red jacket"}).json()["segments"][0]
